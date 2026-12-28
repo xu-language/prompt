@@ -1,0 +1,181 @@
+@prompt/engine
+
+pcore #prompt/core
+plat #prompt/platform
+pvt #prompt/vt
+ppty #prompt/pty
+pzle #prompt/zle
+prend #prompt/render
+
+// Embeddable Pure-Xu Terminal Widget (TermView)
+pub struct TermView {
+    pub id int
+    pub term pvt.Terminal
+    pub pty ppty.PtySession
+    pub zle pzle.ZleSession
+    pub sanitize_paste bool
+    pub x int
+    pub y int
+    pub w int
+    pub h int
+    pub focused bool
+    pub search_hit_abs int
+}
+
+pub fn termview_new(id int, cols int, rows int, cfg &pcore.PromptConfig, initial_cwd string) TermView {
+    $cwd := initial_cwd
+    if cwd.len == 0 { cwd = plat.platform_initial_cwd() }
+    $term := pvt.terminal_new(cols, rows, cfg.scrollback_lines, cwd + "", cfg.osc52_mode + "")
+    term.grid.cursor_shape = cfg.cursor_shape
+    $pty := ppty.pty_open_inproc(id, cols, rows, cols * 8, rows * 18)
+    zle := pzle.zle_new(cwd)
+    boot := zle.initial_stream()
+    _ := pty.write_slave(&boot)
+    $tv := TermView{
+        id: id,
+        term: term,
+        pty: pty,
+        zle: zle,
+        sanitize_paste: cfg.bracketed_paste_sanitize,
+        x: 0,
+        y: 0,
+        w: cols * 8 + 32,
+        h: rows * 18 + 16,
+        focused: true,
+        search_hit_abs: -1
+    }
+    _ := tv.pump_io()
+    << tv
+}
+
+pub fn (tv $&TermView) apply_config(cfg &pcore.PromptConfig) {
+    tv.sanitize_paste = cfg.bracketed_paste_sanitize
+    tv.term.osc.osc52_mode = cfg.osc52_mode
+    tv.term.grid.cursor_shape = cfg.cursor_shape
+    tv.term.grid.mark_all_dirty()
+}
+
+pub fn (tv $&TermView) pump_io() bool {
+    $changed := false
+    in_bytes := tv.pty.take_slave_input()
+    if in_bytes.len > 0 {
+        resp := tv.zle.feed_input(&in_bytes)
+        if resp.len > 0 {
+            _ := tv.pty.write_slave(&resp)
+        }
+    }
+    out_bytes := tv.pty.take_master_output()
+    if out_bytes.len > 0 {
+        tv.term.feed(&out_bytes)
+        changed = true
+    }
+    replies := tv.term.take_replies()
+    if replies.len > 0 {
+        _ := tv.pty.write_master(&replies)
+    }
+    if tv.term.osc.clipboard_dirty {
+        tv.term.osc.clipboard_dirty = false
+        _ := plat.host_clipboard_set(&tv.term.osc.clipboard_pending)
+    }
+    << changed
+}
+
+pub fn (tv $&TermView) set_bounds(x int, y int, w int, h int, cell_w int, cell_h int, style &prend.PaneStyle) {
+    tv.x = x
+    tv.y = y
+    tv.w = pcore.max_i(40, w)
+    tv.h = pcore.max_i(32, h)
+    $cw := cell_w
+    if cw < 6 { cw = 6 }
+    $ch := cell_h
+    if ch < 12 { ch = 12 }
+    insets_x := prend.pane_left_inset(style) + prend.pane_right_inset(style)
+    insets_y := pcore.max_i(2, style.pad_y) * 2
+    usable_w := pcore.max_i(cw * 4, tv.w - insets_x)
+    usable_h := pcore.max_i(ch * 2, tv.h - insets_y)
+    nc := pcore.clamp_i(usable_w / cw, 8, 512)
+    nr := pcore.clamp_i(usable_h / ch, 2, 256)
+    if nc != tv.term.grid.cols || nr != tv.term.grid.rows {
+        tv.term.grid.resize(nc, nr)
+        tv.pty.resize(nc, nr, usable_w, usable_h)
+    }
+}
+
+pub fn (tv $&TermView) send_key(key int, mods int) bool {
+    seq := tv.term.encode_key(key, mods)
+    if seq.len == 0 { << false }
+    if tv.term.grid.view_offset > 0 {
+        tv.term.grid.view_offset = 0
+        tv.term.grid.mark_all_dirty()
+    }
+    _ := tv.pty.write_master(&seq)
+    << tv.pump_io()
+}
+
+pub fn (tv $&TermView) send_text(txt &string) bool {
+    if txt.len == 0 { << false }
+    if tv.term.grid.view_offset > 0 {
+        tv.term.grid.view_offset = 0
+        tv.term.grid.mark_all_dirty()
+    }
+    _ := tv.pty.write_master(txt)
+    << tv.pump_io()
+}
+
+pub fn (tv $&TermView) paste_text(raw &string) bool {
+    if raw.len == 0 { << false }
+    seq := tv.term.encode_paste(raw, tv.sanitize_paste)
+    if tv.term.grid.view_offset > 0 {
+        tv.term.grid.view_offset = 0
+        tv.term.grid.mark_all_dirty()
+    }
+    _ := tv.pty.write_master(&seq)
+    << tv.pump_io()
+}
+
+pub fn (tv $&TermView) run_command_line(cmd string) bool {
+    payload := cmd + "\r"
+    _ := tv.pty.write_master(&payload)
+    << tv.pump_io()
+}
+
+pub fn (tv $&TermView) scroll_lines(delta int) bool {
+    if tv.term.grid.using_alt || delta == 0 { << false }
+    next_off := pcore.clamp_i(tv.term.grid.view_offset + delta, 0, tv.term.grid.scrollback.count)
+    if next_off == tv.term.grid.view_offset { << false }
+    tv.term.grid.view_offset = next_off
+    tv.term.grid.mark_all_dirty()
+    << true
+}
+
+pub fn (tv $&TermView) render(raster $&plat.SwRaster, fonts $&prend.FontContext, theme &pcore.TermTheme, style &prend.PaneStyle, force_full bool) {
+    if tv.term.sync_output && !force_full { << }
+    vp := prend.PaneViewport{
+        x: tv.x,
+        y: tv.y,
+        w: tv.w,
+        h: tv.h,
+        focused: tv.focused
+    }
+    prend.render_terminal_pane(raster, fonts, $&tv.term, theme, &vp, style, tv.search_hit_abs, force_full)
+}
+
+pub fn (tv &TermView) diagnostics_json() string {
+    $j := "{"
+    j = j + "\"id\":" + str(tv.id) + ","
+    j = j + "\"cols\":" + str(tv.term.grid.cols) + ","
+    j = j + "\"rows\":" + str(tv.term.grid.rows) + ","
+    j = j + "\"cur_row\":" + str(tv.term.grid.cur_row) + ","
+    j = j + "\"cur_col\":" + str(tv.term.grid.cur_col) + ","
+    j = j + "\"using_alt\":" + pcore.sel_s(tv.term.grid.using_alt, "true", "false") + ","
+    j = j + "\"scrollback_count\":" + str(tv.term.grid.scrollback.count) + ","
+    j = j + "\"marks_count\":" + str(tv.term.osc.marks.len) + ","
+    j = j + "\"cwd\":\"" + pcore.json_escape(&tv.term.osc.cwd) + "\","
+    j = j + "\"title\":\"" + pcore.json_escape(&tv.term.osc.window_title) + "\","
+    j = j + "\"bytes_processed\":" + str(int(tv.term.bytes_processed)) + ","
+    j = j + "\"simd_fast_bytes\":" + str(int(tv.term.simd_fast_bytes)) + ","
+    j = j + "\"csi_count\":" + str(int(tv.term.csi_count)) + ","
+    j = j + "\"osc_count\":" + str(int(tv.term.osc_count))
+    j = j + "}"
+    << j
+}

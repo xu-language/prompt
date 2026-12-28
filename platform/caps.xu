@@ -1,0 +1,136 @@
+@prompt/platform
+
+pcore #prompt/core
+#os
+
+pub const PLAT_MACOS = 0
+pub const PLAT_LINUX = 1
+pub const PLAT_WINDOWS = 2
+pub const PLAT_XUOS = 6
+
+pub struct PlatformCaps {
+    pub os_id int
+    pub os_name string
+    pub is_hosted bool
+    pub is_xuos bool
+    pub has_desktop_window bool
+    pub has_native_fb_ring bool
+    pub has_left_window_controls bool
+    pub has_hidpi bool
+    pub has_clipboard bool
+    pub gpu_backend string
+}
+
+pub fn platform_os_name(os_id int) string {
+    if os_id == PLAT_MACOS { << "macos" }
+    if os_id == PLAT_LINUX { << "linux" }
+    if os_id == PLAT_WINDOWS { << "windows" }
+    if os_id == PLAT_XUOS { << "xuos" }
+    << "unknown"
+}
+
+pub fn platform_is_xuos() bool {
+    << xu_target_os() == PLAT_XUOS
+}
+
+pub fn platform_is_hosted() bool {
+    << xu_target_os() != PLAT_XUOS
+}
+
+pub fn platform_has_left_controls() bool {
+    os_id := xu_target_os()
+    << os_id == PLAT_MACOS || os_id == PLAT_XUOS
+}
+
+pub fn platform_mod_label() string {
+    if xu_target_os() == PLAT_MACOS { << "Cmd" }
+    << "Ctrl"
+}
+
+pub fn platform_shortcut(key string) string {
+    if key.len == 0 { << "" }
+    << platform_mod_label() + "+" + key
+}
+
+pub fn platform_caps() PlatformCaps {
+    os_id := xu_target_os()
+    xuos := os_id == PLAT_XUOS
+    hosted := !xuos
+    << PlatformCaps{
+        os_id: os_id,
+        os_name: platform_os_name(os_id),
+        is_hosted: hosted,
+        is_xuos: xuos,
+        has_desktop_window: hosted,
+        has_native_fb_ring: xuos,
+        has_left_window_controls: os_id == PLAT_MACOS || xuos,
+        has_hidpi: hosted,
+        has_clipboard: hosted,
+        gpu_backend: platform_gpu_status()
+    }
+}
+
+pub fn plat_join_path(dir &string, name &string) string {
+    if dir.len == 0 { << *name + "" }
+    last := (*dir)[dir.len - 1] & 255
+    sep := pcore.sel_s(xu_target_os() == PLAT_WINDOWS, "\\", "/")
+    if last == 47 || last == 92 { << *dir + *name }
+    << *dir + sep + *name
+}
+
+fn plat_path_parent(p &string) string {
+    $idx := -1
+    $i := p.len - 1
+    while i >= 0 {
+        c := (*p)[i] & 255
+        if c == 47 || c == 92 {
+            idx = i
+            <-
+        }
+        i -= 1
+    }
+    if idx <= 0 { << "" }
+    << (*p)[0:idx]
+}
+
+pub fn platform_find_asset(name string) string {
+    if xu_target_os() == PLAT_XUOS {
+        << "/etc/" + name
+    }
+    env_dir := os.getenv("PROMPT_ASSETS")
+    if env_dir.len > 0 {
+        ce := plat_join_path(&env_dir, &name)
+        if try_read(ce + "", "").len > 500 { << ce }
+    }
+    args := os.args()
+    if args.len > 0 && args[0].len > 0 {
+        exe_dir := plat_path_parent(&args[0])
+        if exe_dir.len > 0 {
+            c1 := plat_join_path(&exe_dir, &("assets/" + name))
+            if try_read(c1 + "", "").len > 500 { << c1 }
+            up_dir := plat_path_parent(&exe_dir)
+            if up_dir.len > 0 {
+                c2 := plat_join_path(&up_dir, &("assets/" + name))
+                if try_read(c2 + "", "").len > 500 { << c2 }
+            }
+        }
+    }
+    cands := [
+        "assets/" + name,
+        "../assets/" + name,
+        "/etc/" + name
+    ]
+    for i in 0:cands.len {
+        if try_read(cands[i] + "", "").len > 500 { << cands[i] + "" }
+    }
+    << "assets/" + name
+}
+
+pub fn platform_read_asset_bytes(name string) string {
+    path := platform_find_asset(name)
+    if xu_target_os() == PLAT_XUOS {
+        vmo_bytes := vfs_native_read_vmo(&path)
+        if vmo_bytes.len > 0 { << vmo_bytes }
+    }
+    << try_read(path, "")
+}

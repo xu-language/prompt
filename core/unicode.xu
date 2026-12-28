@@ -1,0 +1,217 @@
+@prompt/core
+
+#unicode/utf8
+
+pub const UNICODE_REPLACEMENT = 0xFFFD
+
+// Decode one UTF-8 codepoint at `idx`, advancing `*out_step` bytes (WHATWG/Unicode maximal subpart rule).
+pub fn utf8_decode_at(s &string, idx int, out_step $&int) int {
+    n := s.len
+    if idx < 0 || idx >= n {
+        *out_step = 0
+        << 0
+    }
+    b0 := (*s)[idx] & 255
+    if b0 < 0x80 {
+        *out_step = 1
+        << b0
+    }
+    if b0 < 0xC2 || b0 > 0xF4 {
+        *out_step = 1
+        << UNICODE_REPLACEMENT
+    }
+    if b0 < 0xE0 {
+        if idx + 1 >= n {
+            *out_step = 1
+            << UNICODE_REPLACEMENT
+        }
+        b1 := (*s)[idx + 1] & 255
+        if (b1 & 0xC0) != 0x80 {
+            *out_step = 1
+            << UNICODE_REPLACEMENT
+        }
+        *out_step = 2
+        << ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+    }
+    if b0 < 0xF0 {
+        if idx + 1 >= n {
+            *out_step = 1
+            << UNICODE_REPLACEMENT
+        }
+        b1 := (*s)[idx + 1] & 255
+        if (b1 & 0xC0) != 0x80 || (b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0) {
+            *out_step = 1
+            << UNICODE_REPLACEMENT
+        }
+        if idx + 2 >= n {
+            *out_step = 2
+            << UNICODE_REPLACEMENT
+        }
+        b2 := (*s)[idx + 2] & 255
+        if (b2 & 0xC0) != 0x80 {
+            *out_step = 2
+            << UNICODE_REPLACEMENT
+        }
+        *out_step = 3
+        << ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+    }
+    if idx + 1 >= n {
+        *out_step = 1
+        << UNICODE_REPLACEMENT
+    }
+    b1 := (*s)[idx + 1] & 255
+    if (b1 & 0xC0) != 0x80 || (b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 >= 0x90) {
+        *out_step = 1
+        << UNICODE_REPLACEMENT
+    }
+    if idx + 2 >= n {
+        *out_step = 2
+        << UNICODE_REPLACEMENT
+    }
+    b2 := (*s)[idx + 2] & 255
+    if (b2 & 0xC0) != 0x80 {
+        *out_step = 2
+        << UNICODE_REPLACEMENT
+    }
+    if idx + 3 >= n {
+        *out_step = 3
+        << UNICODE_REPLACEMENT
+    }
+    b3 := (*s)[idx + 3] & 255
+    if (b3 & 0xC0) != 0x80 {
+        *out_step = 3
+        << UNICODE_REPLACEMENT
+    }
+    *out_step = 4
+    << ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+}
+
+pub fn utf8_encode_cp(cp int) string {
+    if cp <= 0 || !utf8.valid_rune(cp) { << "" }
+    << utf8.encode(cp) >>> (err) {
+        _ := err
+        << ""
+    }
+}
+
+pub fn append_utf8_cp(out $&string, cp int) {
+    if cp <= 0 { << }
+    if cp < 0x80 {
+        out.push_byte(cp)
+        <<
+    }
+    if cp < 0x800 {
+        out.push_byte(0xC0 | ((cp >> 6) & 0x1F))
+        out.push_byte(0x80 | (cp & 0x3F))
+        <<
+    }
+    if cp >= 0xD800 && cp <= 0xDFFF {
+        append_utf8_cp(out, UNICODE_REPLACEMENT)
+        <<
+    }
+    if cp < 0x10000 {
+        out.push_byte(0xE0 | ((cp >> 12) & 0x0F))
+        out.push_byte(0x80 | ((cp >> 6) & 0x3F))
+        out.push_byte(0x80 | (cp & 0x3F))
+        <<
+    }
+    if cp <= 0x10FFFF {
+        out.push_byte(0xF0 | ((cp >> 18) & 0x07))
+        out.push_byte(0x80 | ((cp >> 12) & 0x3F))
+        out.push_byte(0x80 | ((cp >> 6) & 0x3F))
+        out.push_byte(0x80 | (cp & 0x3F))
+    }
+}
+
+pub fn is_zero_width_cp(cp int) bool {
+    if cp < 32 || (cp >= 0x7F && cp < 0xA0) { << true }
+    if cp == 0x00AD { << true }
+    if cp >= 0x0300 && cp <= 0x036F { << true }
+    if cp >= 0x0483 && cp <= 0x0489 { << true }
+    if cp >= 0x0591 && cp <= 0x05BD { << true }
+    if cp == 0x05BF || (cp >= 0x05C1 && cp <= 0x05C2) || (cp >= 0x05C4 && cp <= 0x05C5) || cp == 0x05C7 { << true }
+    if (cp >= 0x0610 && cp <= 0x061A) || (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670 { << true }
+    if (cp >= 0x0E31 && cp <= 0x0E31) || (cp >= 0x0E34 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E) { << true }
+    if (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) { << true }
+    if cp >= 0x200B && cp <= 0x200F { << true }
+    if cp >= 0x202A && cp <= 0x202E { << true }
+    if cp >= 0x2060 && cp <= 0x2064 { << true }
+    if cp >= 0x20D0 && cp <= 0x20FF { << true }
+    if cp >= 0xFE00 && cp <= 0xFE0F { << true }
+    if cp >= 0xFE20 && cp <= 0xFE2F { << true }
+    if cp == 0xFEFF { << true }
+    if cp >= 0x1F3FB && cp <= 0x1F3FF { << true }
+    if cp >= 0xE0100 && cp <= 0xE01EF { << true }
+    << false
+}
+
+pub fn is_wide_cp(cp int) bool {
+    if cp < 0x1100 { << false }
+    if cp <= 0x115F { << true }
+    if cp == 0x231A || cp == 0x231B || (cp >= 0x23E9 && cp <= 0x23F3) || (cp >= 0x23F8 && cp <= 0x23FA) { << true }
+    if cp == 0x25FD || cp == 0x25FE || cp == 0x2614 || cp == 0x2615 { << true }
+    if (cp >= 0x2648 && cp <= 0x2653) || cp == 0x267F || cp == 0x2693 || cp == 0x26A1 { << true }
+    if cp == 0x26AA || cp == 0x26AB || cp == 0x26BD || cp == 0x26BE || cp == 0x26C4 || cp == 0x26C5 { << true }
+    if cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA || cp == 0x26F2 || cp == 0x26F3 || cp == 0x26F5 || cp == 0x26FA || cp == 0x26FD { << true }
+    if cp == 0x2705 || cp == 0x270A || cp == 0x270B || cp == 0x2728 || cp == 0x274C || cp == 0x274E { << true }
+    if (cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27B0 || cp == 0x27BF { << true }
+    if cp == 0x2B1B || cp == 0x2B1C || cp == 0x2B50 || cp == 0x2B55 { << true }
+    if cp >= 0x2E80 && cp <= 0x303E { << true }
+    if cp >= 0x3040 && cp <= 0x33BF { << true }
+    if cp >= 0x3400 && cp <= 0x4DBF { << true }
+    if cp >= 0x4E00 && cp <= 0xA4CF { << true }
+    if cp >= 0xA960 && cp <= 0xA97C { << true }
+    if cp >= 0xAC00 && cp <= 0xD7A3 { << true }
+    if cp >= 0xF900 && cp <= 0xFAFF { << true }
+    if cp >= 0xFE10 && cp <= 0xFE19 { << true }
+    if cp >= 0xFE30 && cp <= 0xFE6B { << true }
+    if cp >= 0xFF01 && cp <= 0xFF60 { << true }
+    if cp >= 0xFFE0 && cp <= 0xFFE6 { << true }
+    if cp == 0x1F004 || cp == 0x1F0CF || cp == 0x1F18E || (cp >= 0x1F191 && cp <= 0x1F19A) { << true }
+    if cp >= 0x1F200 && cp <= 0x1F251 { << true }
+    if cp >= 0x1F300 && cp <= 0x1F64F { << true }
+    if cp >= 0x1F680 && cp <= 0x1F6FF { << true }
+    if cp >= 0x1F900 && cp <= 0x1F9FF { << true }
+    if cp >= 0x1FA70 && cp <= 0x1FAFF { << true }
+    if cp >= 0x20000 && cp <= 0x3FFFD { << true }
+    << false
+}
+
+// Unicode UAX #11 terminal column width: 0 (combining/control), 1 (narrow/box/PUA), or 2 (CJK/Emoji).
+pub fn cp_display_width(cp int) int {
+    if cp >= 32 && cp <= 126 { << 1 }
+    if is_zero_width_cp(cp) { << 0 }
+    if is_wide_cp(cp) { << 2 }
+    << 1
+}
+
+// UAX #29 Extended Grapheme Cluster continuation test.
+pub fn is_grapheme_extend(prev_was_zwj bool, cp int) bool {
+    if prev_was_zwj && cp >= 32 { << true }
+    if cp == 0x200D { << true }
+    if cp >= 0xFE00 && cp <= 0xFE0F { << true }
+    if cp >= 0x1F3FB && cp <= 0x1F3FF { << true }
+    if cp >= 0x0300 && is_zero_width_cp(cp) { << true }
+    << false
+}
+
+pub fn string_display_cols(s &string) int {
+    $cols := 0
+    $i := 0
+    $prev_zwj := false
+    while i < s.len {
+        $step := 1
+        cp := utf8_decode_at(s, i, $&step)
+        if step <= 0 { <- }
+        if cols > 0 && is_grapheme_extend(prev_zwj, cp) {
+            if cp == 0xFE0F && cols == 1 {
+                // Emoji presentation selector can widen base symbol, keep deterministic
+            }
+        } else {
+            cols += cp_display_width(cp)
+        }
+        prev_zwj = cp == 0x200D
+        i += step
+    }
+    << cols
+}

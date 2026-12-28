@@ -1,0 +1,433 @@
+@prompt/core
+
+#strings
+
+pub const CHROME_FULL = 0
+pub const CHROME_COMPACT = 1
+pub const CHROME_ZEN = 2
+
+pub const TABBAR_TOP = 0
+pub const TABBAR_BOTTOM = 1
+pub const TABBAR_AUTO = 2
+pub const TABBAR_HIDDEN = 3
+
+pub const SCROLLBAR_AUTO = 0
+pub const SCROLLBAR_ALWAYS = 1
+pub const SCROLLBAR_NEVER = 2
+
+pub struct UiProfile {
+    pub name string
+    pub theme_name string
+    pub chrome_style int
+    pub font_size int
+    pub line_height_pct int
+    pub window_padding_x int
+    pub window_padding_y int
+    pub cursor_shape int
+    pub pane_dim_inactive_pct int
+}
+
+pub struct KeyBindings {
+    pub new_tab_key int
+    pub split_pane_key int
+    pub search_key int
+    pub prefs_key int
+    pub zen_key int
+    pub clear_key int
+}
+
+pub struct PromptConfig {
+    pub active_profile string
+    pub theme_name string
+    pub font_family string
+    pub font_size int
+    pub line_height_pct int
+    pub cell_width_pct int
+    pub bold_is_bright bool
+    pub chrome_style int
+    pub tab_bar_mode int
+    pub show_statusbar bool
+    pub show_semantic_gutter bool
+    pub scrollbar_mode int
+    pub window_padding_x int
+    pub window_padding_y int
+    pub pane_gap int
+    pub pane_dim_inactive_pct int
+    pub background_opacity_pct int
+    pub scrollback_lines int
+    pub cursor_shape int
+    pub cursor_blink bool
+    pub visual_bell bool
+    pub osc52_mode string
+    pub bracketed_paste_sanitize bool
+    pub shell_name string
+    pub locale_tag string
+    pub custom_bg int
+    pub custom_fg int
+    pub custom_cursor int
+    pub custom_selection int
+    pub custom_accent int
+    pub keys KeyBindings
+    pub profiles []UiProfile
+}
+
+pub fn keybindings_default() KeyBindings {
+    << KeyBindings{
+        new_tab_key: 116,    // 't'
+        split_pane_key: 100, // 'd'
+        search_key: 102,     // 'f'
+        prefs_key: 44,       // ','
+        zen_key: 122,        // 'z' (with Shift)
+        clear_key: 107       // 'k'
+    }
+}
+
+pub fn default_profiles() []UiProfile {
+    << [
+        UiProfile{
+            name: "default",
+            theme_name: "obsidian-dark",
+            chrome_style: CHROME_FULL,
+            font_size: 14,
+            line_height_pct: 115,
+            window_padding_x: 8,
+            window_padding_y: 6,
+            cursor_shape: CURSOR_BLOCK,
+            pane_dim_inactive_pct: 18
+        },
+        UiProfile{
+            name: "coding",
+            theme_name: "obsidian-dark",
+            chrome_style: CHROME_COMPACT,
+            font_size: 14,
+            line_height_pct: 118,
+            window_padding_x: 12,
+            window_padding_y: 8,
+            cursor_shape: CURSOR_BAR,
+            pane_dim_inactive_pct: 18
+        },
+        UiProfile{
+            name: "presentation",
+            theme_name: "paper-light",
+            chrome_style: CHROME_ZEN,
+            font_size: 20,
+            line_height_pct: 125,
+            window_padding_x: 20,
+            window_padding_y: 16,
+            cursor_shape: CURSOR_BLOCK,
+            pane_dim_inactive_pct: 0
+        },
+        UiProfile{
+            name: "ops",
+            theme_name: "nord",
+            chrome_style: CHROME_FULL,
+            font_size: 13,
+            line_height_pct: 105,
+            window_padding_x: 6,
+            window_padding_y: 4,
+            cursor_shape: CURSOR_BLOCK,
+            pane_dim_inactive_pct: 28
+        }
+    ]
+}
+
+pub fn config_default() PromptConfig {
+    << PromptConfig{
+        active_profile: "default",
+        theme_name: "obsidian-dark",
+        font_family: "JetBrains Mono",
+        font_size: 14,
+        line_height_pct: 115,
+        cell_width_pct: 100,
+        bold_is_bright: true,
+        chrome_style: CHROME_FULL,
+        tab_bar_mode: TABBAR_TOP,
+        show_statusbar: true,
+        show_semantic_gutter: true,
+        scrollbar_mode: SCROLLBAR_AUTO,
+        window_padding_x: 8,
+        window_padding_y: 6,
+        pane_gap: 4,
+        pane_dim_inactive_pct: 18,
+        background_opacity_pct: 100,
+        scrollback_lines: 10000,
+        cursor_shape: CURSOR_BLOCK,
+        cursor_blink: true,
+        visual_bell: true,
+        osc52_mode: "write-only",
+        bracketed_paste_sanitize: true,
+        shell_name: "xush",
+        locale_tag: "zh-CN",
+        custom_bg: -1,
+        custom_fg: -1,
+        custom_cursor: -1,
+        custom_selection: -1,
+        custom_accent: -1,
+        keys: keybindings_default(),
+        profiles: default_profiles()
+    }
+}
+
+pub fn resolve_effective_theme(cfg &PromptConfig) TermTheme {
+    $t := theme_by_name(&cfg.theme_name)
+    if cfg.custom_bg >= 0 { t.canvas_bg = cfg.custom_bg }
+    if cfg.custom_fg >= 0 { t.fg_rgb = cfg.custom_fg }
+    if cfg.custom_cursor >= 0 { t.cursor_rgb = cfg.custom_cursor }
+    if cfg.custom_selection >= 0 { t.selection_bg = cfg.custom_selection }
+    if cfg.custom_accent >= 0 { t.accent_rgb = cfg.custom_accent }
+    << t
+}
+
+pub fn chrome_style_name(st int) string {
+    if st == CHROME_COMPACT { << "compact" }
+    if st == CHROME_ZEN { << "zen" }
+    << "full"
+}
+
+pub fn parse_chrome_style(s &string) int {
+    low := to_lower_ascii(s)
+    if low == "compact" || low == "minimal" { << CHROME_COMPACT }
+    if low == "zen" || low == "borderless" { << CHROME_ZEN }
+    << CHROME_FULL
+}
+
+pub fn tab_bar_mode_name(m int) string {
+    if m == TABBAR_BOTTOM { << "bottom" }
+    if m == TABBAR_AUTO { << "auto" }
+    if m == TABBAR_HIDDEN { << "hidden" }
+    << "top"
+}
+
+pub fn parse_tab_bar_mode(s &string) int {
+    low := to_lower_ascii(s)
+    if low == "bottom" { << TABBAR_BOTTOM }
+    if low == "auto" { << TABBAR_AUTO }
+    if low == "hidden" || low == "off" || low == "none" { << TABBAR_HIDDEN }
+    << TABBAR_TOP
+}
+
+pub fn scrollbar_mode_name(m int) string {
+    if m == SCROLLBAR_ALWAYS { << "always" }
+    if m == SCROLLBAR_NEVER { << "never" }
+    << "auto"
+}
+
+pub fn parse_scrollbar_mode(s &string) int {
+    low := to_lower_ascii(s)
+    if low == "always" { << SCROLLBAR_ALWAYS }
+    if low == "never" || low == "off" || low == "hidden" { << SCROLLBAR_NEVER }
+    << SCROLLBAR_AUTO
+}
+
+pub fn cursor_shape_name(sh int) string {
+    if sh == CURSOR_BAR { << "bar" }
+    if sh == CURSOR_UNDERLINE { << "underline" }
+    << "block"
+}
+
+pub fn parse_cursor_shape(s &string) int {
+    low := to_lower_ascii(s)
+    if low == "bar" || low == "beam" { << CURSOR_BAR }
+    if low == "underline" || low == "line" { << CURSOR_UNDERLINE }
+    << CURSOR_BLOCK
+}
+
+fn strip_xun_quotes(v &string) string {
+    t := strings.trim_space(v)
+    if t.len >= 2 {
+        c0 := t[0] & 255
+        c1 := t[t.len - 1] & 255
+        if (c0 == 34 && c1 == 34) || (c0 == 39 && c1 == 39) {
+            << t[1 : t.len - 1]
+        }
+    }
+    << t
+}
+
+fn parse_bool_val(vlow &string, def_v bool) bool {
+    if *vlow == "true" || *vlow == "1" || *vlow == "yes" || *vlow == "on" { << true }
+    if *vlow == "false" || *vlow == "0" || *vlow == "no" || *vlow == "off" { << false }
+    << def_v
+}
+
+fn find_or_add_profile(cfg $&PromptConfig, name &string) int {
+    low := to_lower_ascii(name)
+    for i in 0:cfg.profiles.len {
+        if cfg.profiles[i].name == low { << i }
+    }
+    cfg.profiles.push(UiProfile{
+        name: low,
+        theme_name: cfg.theme_name + "",
+        chrome_style: cfg.chrome_style,
+        font_size: cfg.font_size,
+        line_height_pct: cfg.line_height_pct,
+        window_padding_x: cfg.window_padding_x,
+        window_padding_y: cfg.window_padding_y,
+        cursor_shape: cfg.cursor_shape,
+        pane_dim_inactive_pct: cfg.pane_dim_inactive_pct
+    })
+    << cfg.profiles.len - 1
+}
+
+pub fn apply_profile_to_config(cfg $&PromptConfig, name &string) bool {
+    low := to_lower_ascii(name)
+    for i in 0:cfg.profiles.len {
+        if cfg.profiles[i].name == low {
+            p_name := cfg.profiles[i].name + ""
+            p_theme := cfg.profiles[i].theme_name + ""
+            p_chrome := cfg.profiles[i].chrome_style
+            p_fsz := cfg.profiles[i].font_size
+            p_lh := cfg.profiles[i].line_height_pct
+            p_px := cfg.profiles[i].window_padding_x
+            p_py := cfg.profiles[i].window_padding_y
+            p_cur := cfg.profiles[i].cursor_shape
+            p_dim := cfg.profiles[i].pane_dim_inactive_pct
+            cfg.active_profile = p_name
+            cfg.theme_name = p_theme
+            cfg.chrome_style = p_chrome
+            cfg.font_size = p_fsz
+            cfg.line_height_pct = p_lh
+            cfg.window_padding_x = p_px
+            cfg.window_padding_y = p_py
+            cfg.cursor_shape = p_cur
+            cfg.pane_dim_inactive_pct = p_dim
+            << true
+        }
+    }
+    << false
+}
+
+pub fn parse_config_xun(raw &string) PromptConfig {
+    $cfg := config_default()
+    if raw.len == 0 { << cfg }
+    $cur_prof := -1
+    $pos := 0
+    while pos < raw.len {
+        $nl := index_of_byte(raw, 10, pos)
+        if nl < 0 { nl = raw.len }
+        line_raw := (*raw)[pos:nl]
+        pos = nl + 1
+        line := strings.trim_space(&line_raw)
+        if line.len == 0 || starts_with(&line, "#") || starts_with(&line, "//") {
+            ->
+        }
+        if starts_with(&line, "[") && ends_with(&line, "]") && line.len > 2 {
+            inner_sec := (&line)[1 : line.len - 1]
+            trimmed_sec := strings.trim_space(&inner_sec)
+            sec := to_lower_ascii(&trimmed_sec)
+            if starts_with(&sec, "profile.") && sec.len > 8 {
+                pname := (&sec)[8:sec.len]
+                cur_prof = find_or_add_profile($&cfg, &pname)
+            } else {
+                cur_prof = -1
+            }
+            ->
+        }
+        $sep := index_of_byte(&line, 61, 0)
+        if sep < 0 { sep = index_of_byte(&line, 58, 0) }
+        if sep <= 0 { -> }
+        k_raw := (&line)[0:sep]
+        v_raw := (&line)[sep + 1 : line.len]
+        tk := strings.trim_space(&k_raw)
+        key := to_lower_ascii(&tk)
+        val := strip_xun_quotes(&v_raw)
+        vlow := to_lower_ascii(&val)
+
+        if cur_prof >= 0 {
+            if key == "theme" { cfg.profiles[cur_prof].theme_name = vlow }
+            else if key == "chrome_style" { cfg.profiles[cur_prof].chrome_style = parse_chrome_style(&vlow) }
+            else if key == "font_size" { cfg.profiles[cur_prof].font_size = clamp_i(parse_int_def(&val, 14), 10, 36) }
+            else if key == "line_height_pct" { cfg.profiles[cur_prof].line_height_pct = clamp_i(parse_int_def(&val, 115), 90, 180) }
+            else if key == "window_padding_x" { cfg.profiles[cur_prof].window_padding_x = clamp_i(parse_int_def(&val, 8), 0, 48) }
+            else if key == "window_padding_y" { cfg.profiles[cur_prof].window_padding_y = clamp_i(parse_int_def(&val, 6), 0, 48) }
+            else if key == "cursor_shape" { cfg.profiles[cur_prof].cursor_shape = parse_cursor_shape(&vlow) }
+            else if key == "pane_dim_inactive_pct" { cfg.profiles[cur_prof].pane_dim_inactive_pct = clamp_i(parse_int_def(&val, 18), 0, 60) }
+            ->
+        }
+
+        if key == "theme" { cfg.theme_name = vlow }
+        else if key == "profile" { cfg.active_profile = vlow }
+        else if key == "font_family" { if val.len > 0 { cfg.font_family = val } }
+        else if key == "font_size" { cfg.font_size = clamp_i(parse_int_def(&val, 14), 10, 36) }
+        else if key == "line_height_pct" { cfg.line_height_pct = clamp_i(parse_int_def(&val, 115), 90, 180) }
+        else if key == "cell_width_pct" { cfg.cell_width_pct = clamp_i(parse_int_def(&val, 100), 85, 130) }
+        else if key == "bold_is_bright" { cfg.bold_is_bright = parse_bool_val(&vlow, true) }
+        else if key == "chrome_style" { cfg.chrome_style = parse_chrome_style(&vlow) }
+        else if key == "tab_bar_mode" { cfg.tab_bar_mode = parse_tab_bar_mode(&vlow) }
+        else if key == "show_statusbar" { cfg.show_statusbar = parse_bool_val(&vlow, true) }
+        else if key == "show_semantic_gutter" { cfg.show_semantic_gutter = parse_bool_val(&vlow, true) }
+        else if key == "scrollbar_mode" { cfg.scrollbar_mode = parse_scrollbar_mode(&vlow) }
+        else if key == "window_padding_x" { cfg.window_padding_x = clamp_i(parse_int_def(&val, 8), 0, 48) }
+        else if key == "window_padding_y" { cfg.window_padding_y = clamp_i(parse_int_def(&val, 6), 0, 48) }
+        else if key == "pane_gap" { cfg.pane_gap = clamp_i(parse_int_def(&val, 4), 0, 12) }
+        else if key == "pane_dim_inactive_pct" { cfg.pane_dim_inactive_pct = clamp_i(parse_int_def(&val, 18), 0, 60) }
+        else if key == "background_opacity_pct" { cfg.background_opacity_pct = clamp_i(parse_int_def(&val, 100), 40, 100) }
+        else if key == "scrollback_lines" { cfg.scrollback_lines = clamp_i(parse_int_def(&val, 10000), 128, 100000) }
+        else if key == "cursor_shape" { cfg.cursor_shape = parse_cursor_shape(&vlow) }
+        else if key == "cursor_blink" { cfg.cursor_blink = parse_bool_val(&vlow, true) }
+        else if key == "visual_bell" { cfg.visual_bell = parse_bool_val(&vlow, true) }
+        else if key == "osc52_clipboard" { cfg.osc52_mode = vlow }
+        else if key == "bracketed_paste_sanitize" { cfg.bracketed_paste_sanitize = parse_bool_val(&vlow, true) }
+        else if key == "shell" { if val.len > 0 { cfg.shell_name = val } }
+        else if key == "locale" { if val.len > 0 { cfg.locale_tag = val } }
+        else if key == "custom_bg" { $rgb := -1 if parse_hex_rgb(&val, $&rgb) { cfg.custom_bg = rgb } }
+        else if key == "custom_fg" { $rgb := -1 if parse_hex_rgb(&val, $&rgb) { cfg.custom_fg = rgb } }
+        else if key == "custom_cursor" { $rgb := -1 if parse_hex_rgb(&val, $&rgb) { cfg.custom_cursor = rgb } }
+        else if key == "custom_selection" { $rgb := -1 if parse_hex_rgb(&val, $&rgb) { cfg.custom_selection = rgb } }
+        else if key == "custom_accent" { $rgb := -1 if parse_hex_rgb(&val, $&rgb) { cfg.custom_accent = rgb } }
+        else if key == "keybind_new_tab" && vlow.len == 1 { cfg.keys.new_tab_key = vlow[0] & 255 }
+        else if key == "keybind_split" && vlow.len == 1 { cfg.keys.split_pane_key = vlow[0] & 255 }
+        else if key == "keybind_search" && vlow.len == 1 { cfg.keys.search_key = vlow[0] & 255 }
+        else if key == "keybind_prefs" && vlow.len == 1 { cfg.keys.prefs_key = vlow[0] & 255 }
+        else if key == "keybind_zen" && vlow.len == 1 { cfg.keys.zen_key = vlow[0] & 255 }
+    }
+    << cfg
+}
+
+pub fn serialize_config_xun(cfg &PromptConfig) string {
+    $o := "# Prompt (令台) User Configuration\n"
+    o = o + "theme = \"" + cfg.theme_name + "\"\n"
+    o = o + "font_family = \"" + cfg.font_family + "\"\n"
+    o = o + "font_size = " + str(cfg.font_size) + "\n"
+    o = o + "line_height_pct = " + str(cfg.line_height_pct) + "\n"
+    o = o + "cell_width_pct = " + str(cfg.cell_width_pct) + "\n"
+    o = o + "bold_is_bright = " + sel_s(cfg.bold_is_bright, "true", "false") + "\n"
+    o = o + "chrome_style = \"" + chrome_style_name(cfg.chrome_style) + "\"\n"
+    o = o + "tab_bar_mode = \"" + tab_bar_mode_name(cfg.tab_bar_mode) + "\"\n"
+    o = o + "show_statusbar = " + sel_s(cfg.show_statusbar, "true", "false") + "\n"
+    o = o + "show_semantic_gutter = " + sel_s(cfg.show_semantic_gutter, "true", "false") + "\n"
+    o = o + "scrollbar_mode = \"" + scrollbar_mode_name(cfg.scrollbar_mode) + "\"\n"
+    o = o + "window_padding_x = " + str(cfg.window_padding_x) + "\n"
+    o = o + "window_padding_y = " + str(cfg.window_padding_y) + "\n"
+    o = o + "pane_gap = " + str(cfg.pane_gap) + "\n"
+    o = o + "pane_dim_inactive_pct = " + str(cfg.pane_dim_inactive_pct) + "\n"
+    o = o + "background_opacity_pct = " + str(cfg.background_opacity_pct) + "\n"
+    o = o + "cursor_shape = \"" + cursor_shape_name(cfg.cursor_shape) + "\"\n"
+    o = o + "cursor_blink = " + sel_s(cfg.cursor_blink, "true", "false") + "\n"
+    o = o + "visual_bell = " + sel_s(cfg.visual_bell, "true", "false") + "\n"
+    o = o + "scrollback_lines = " + str(cfg.scrollback_lines) + "\n"
+    o = o + "osc52_clipboard = \"" + cfg.osc52_mode + "\"\n"
+    o = o + "bracketed_paste_sanitize = " + sel_s(cfg.bracketed_paste_sanitize, "true", "false") + "\n"
+    o = o + "shell = \"" + cfg.shell_name + "\"\n"
+    o = o + "locale = \"" + cfg.locale_tag + "\"\n"
+    if cfg.custom_bg >= 0 { o = o + "custom_bg = \"" + format_hex_rgb(cfg.custom_bg) + "\"\n" }
+    if cfg.custom_fg >= 0 { o = o + "custom_fg = \"" + format_hex_rgb(cfg.custom_fg) + "\"\n" }
+    if cfg.custom_cursor >= 0 { o = o + "custom_cursor = \"" + format_hex_rgb(cfg.custom_cursor) + "\"\n" }
+    if cfg.custom_selection >= 0 { o = o + "custom_selection = \"" + format_hex_rgb(cfg.custom_selection) + "\"\n" }
+    if cfg.custom_accent >= 0 { o = o + "custom_accent = \"" + format_hex_rgb(cfg.custom_accent) + "\"\n" }
+    for i in 0:cfg.profiles.len {
+        p := &cfg.profiles[i]
+        if p.name != "default" {
+            o = o + "\n[profile." + p.name + "]\n"
+            o = o + "theme = \"" + p.theme_name + "\"\n"
+            o = o + "chrome_style = \"" + chrome_style_name(p.chrome_style) + "\"\n"
+            o = o + "font_size = " + str(p.font_size) + "\n"
+            o = o + "line_height_pct = " + str(p.line_height_pct) + "\n"
+            o = o + "window_padding_x = " + str(p.window_padding_x) + "\n"
+            o = o + "window_padding_y = " + str(p.window_padding_y) + "\n"
+            o = o + "cursor_shape = \"" + cursor_shape_name(p.cursor_shape) + "\"\n"
+            o = o + "pane_dim_inactive_pct = " + str(p.pane_dim_inactive_pct) + "\n"
+        }
+    }
+    << o
+}

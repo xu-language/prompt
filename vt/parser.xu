@@ -1,0 +1,671 @@
+@prompt/vt
+
+pcore #prompt/core
+
+// Paul Flo Williams 14-State DEC VT500 Parser
+pub const ST_GROUND = 0
+pub const ST_ESCAPE = 1
+pub const ST_ESCAPE_INTERMEDIATE = 2
+pub const ST_CSI_ENTRY = 3
+pub const ST_CSI_PARAM = 4
+pub const ST_CSI_INTERMEDIATE = 5
+pub const ST_CSI_IGNORE = 6
+pub const ST_DCS_ENTRY = 7
+pub const ST_DCS_PARAM = 8
+pub const ST_DCS_INTERMEDIATE = 9
+pub const ST_DCS_PASSTHROUGH = 10
+pub const ST_DCS_IGNORE = 11
+pub const ST_OSC_STRING = 12
+pub const ST_SOS_PM_APC = 13
+
+pub struct Terminal {
+    pub grid ScreenGrid
+    pub osc OscState
+    pub state int
+    pub priv_prefix int
+    pub intermediates string
+    pub params [32]int
+    pub param_has_val [32]bool
+    pub param_is_sub [32]bool
+    pub param_count int
+    pub osc_buf string
+    pub dcs_buf string
+    pub str_esc_seen bool
+    pub utf8_buf [4]u8
+    pub utf8_len int
+    pub utf8_need int
+    pub decckm bool
+    pub bracketed_paste bool
+    pub focus_events bool
+    pub mouse_mode int
+    pub mouse_sgr bool
+    pub sync_output bool
+    pub linefeed_newline bool
+    pub bell_count int
+    pub bytes_processed i64
+    pub simd_fast_bytes i64
+    pub csi_count i64
+    pub osc_count i64
+    pub esc_count i64
+    pub reply_buf string
+}
+
+fn push_byte_cap(dst $&string, b int, cap int) {
+    if dst.len < cap {
+        dst.push_byte(b)
+    }
+}
+
+pub fn terminal_new(cols int, rows int, scrollback_cap int, initial_cwd string, osc52_mode string) Terminal {
+    << Terminal{
+        grid: grid_new(cols, rows, scrollback_cap),
+        osc: osc_state_new(initial_cwd, osc52_mode),
+        state: ST_GROUND,
+        priv_prefix: 0,
+        intermediates: "",
+        params: [32]int{},
+        param_has_val: [32]bool{},
+        param_is_sub: [32]bool{},
+        param_count: 0,
+        osc_buf: "",
+        dcs_buf: "",
+        str_esc_seen: false,
+        utf8_buf: [4]u8{},
+        utf8_len: 0,
+        utf8_need: 0,
+        decckm: false,
+        bracketed_paste: false,
+        focus_events: false,
+        mouse_mode: 0,
+        mouse_sgr: false,
+        sync_output: false,
+        linefeed_newline: false,
+        bell_count: 0,
+        bytes_processed: i64(0),
+        simd_fast_bytes: i64(0),
+        csi_count: i64(0),
+        osc_count: i64(0),
+        esc_count: i64(0),
+        reply_buf: ""
+    }
+}
+
+pub fn (t $&Terminal) reset_full() {
+    cols := t.grid.cols
+    rows := t.grid.rows
+    cap := t.grid.scrollback.cap
+    cwd := t.osc.cwd + ""
+    mode := t.osc.osc52_mode + ""
+    t.grid = grid_new(cols, rows, cap)
+    t.osc = osc_state_new(cwd, mode)
+    t.state = ST_GROUND
+    t.priv_prefix = 0
+    t.intermediates = ""
+    t.param_count = 0
+    t.osc_buf = ""
+    t.dcs_buf = ""
+    t.str_esc_seen = false
+    t.utf8_len = 0
+    t.utf8_need = 0
+    t.decckm = false
+    t.bracketed_paste = false
+    t.focus_events = false
+    t.mouse_mode = 0
+    t.mouse_sgr = false
+    t.sync_output = false
+    t.linefeed_newline = false
+    t.reply_buf = ""
+}
+
+pub fn (t $&Terminal) take_replies() string {
+    if t.reply_buf.len == 0 { << "" }
+    out := t.reply_buf + ""
+    t.reply_buf = ""
+    << out
+}
+
+fn (t $&Terminal) csi_clear() {
+    t.priv_prefix = 0
+    t.intermediates = ""
+    t.param_count = 0
+    for i in 0:32 {
+        t.params[i] = 0
+        t.param_has_val[i] = false
+        t.param_is_sub[i] = false
+    }
+}
+
+fn (t &Terminal) csi_param(idx int, def_v int) int {
+    if idx < 0 || idx >= t.param_count || !t.param_has_val[idx] || t.params[idx] == 0 {
+        << def_v
+    }
+    << t.params[idx]
+}
+
+fn (t &Terminal) csi_param_raw(idx int, def_v int) int {
+    if idx < 0 || idx >= t.param_count || !t.param_has_val[idx] {
+        << def_v
+    }
+    << t.params[idx]
+}
+
+fn (t $&Terminal) execute_c0(b int) {
+    if b == 0x07 {
+        t.bell_count += 1
+    } else if b == 0x08 {
+        t.grid.backspace()
+    } else if b == 0x09 {
+        t.grid.tab_forward(1)
+    } else if b == 0x0A || b == 0x0B || b == 0x0C {
+        if t.linefeed_newline { t.grid.carriage_return() }
+        t.grid.linefeed(false)
+    } else if b == 0x0D {
+        t.grid.carriage_return()
+    } else if b == 0x0E {
+        t.grid.gl_set = 1
+    } else if b == 0x0F {
+        t.grid.gl_set = 0
+    }
+}
+
+fn (t $&Terminal) dispatch_csi(final_b int) {
+    t.csi_count += i64(1)
+    if t.intermediates == " " && final_b == 113 {
+        ps := t.csi_param_raw(0, 1)
+        if ps == 3 || ps == 4 { t.grid.cursor_shape = pcore.CURSOR_UNDERLINE }
+        else if ps == 5 || ps == 6 { t.grid.cursor_shape = pcore.CURSOR_BAR }
+        else { t.grid.cursor_shape = pcore.CURSOR_BLOCK }
+        <<
+    }
+    if t.priv_prefix == 63 {
+        if final_b == 104 || final_b == 108 {
+            en := final_b == 104
+            for i in 0:t.param_count {
+                if !t.param_is_sub[i] {
+                    t.set_dec_mode(t.csi_param_raw(i, 0), en)
+                }
+            }
+        }
+        <<
+    }
+    if t.priv_prefix == 62 {
+        if final_b == 99 {
+            t.reply_buf = t.reply_buf + pcore.esc() + "[>65;100;1c"
+        }
+        <<
+    }
+    if t.priv_prefix != 0 || t.intermediates.len > 0 { << }
+
+    if final_b == 65 {
+        n := t.csi_param(0, 1)
+        min_r := pcore.sel_i(t.grid.cur_row >= t.grid.scroll_top, t.grid.scroll_top, 0)
+        t.grid.cur_row = pcore.max_i(min_r, t.grid.cur_row - n)
+        t.grid.pending_wrap = false
+    } else if final_b == 66 || final_b == 101 {
+        n := t.csi_param(0, 1)
+        max_r := pcore.sel_i(t.grid.cur_row <= t.grid.scroll_bottom, t.grid.scroll_bottom, t.grid.rows - 1)
+        t.grid.cur_row = pcore.min_i(max_r, t.grid.cur_row + n)
+        t.grid.pending_wrap = false
+    } else if final_b == 67 || final_b == 97 {
+        n := t.csi_param(0, 1)
+        t.grid.cur_col = pcore.min_i(t.grid.cols - 1, t.grid.cur_col + n)
+        t.grid.pending_wrap = false
+    } else if final_b == 68 {
+        n := t.csi_param(0, 1)
+        t.grid.cur_col = pcore.max_i(0, t.grid.cur_col - n)
+        t.grid.pending_wrap = false
+    } else if final_b == 69 {
+        n := t.csi_param(0, 1)
+        t.grid.cur_row = pcore.min_i(t.grid.rows - 1, t.grid.cur_row + n)
+        t.grid.cur_col = 0
+        t.grid.pending_wrap = false
+    } else if final_b == 70 {
+        n := t.csi_param(0, 1)
+        t.grid.cur_row = pcore.max_i(0, t.grid.cur_row - n)
+        t.grid.cur_col = 0
+        t.grid.pending_wrap = false
+    } else if final_b == 71 || final_b == 96 {
+        col1 := t.csi_param(0, 1)
+        t.grid.cur_col = pcore.clamp_i(col1 - 1, 0, t.grid.cols - 1)
+        t.grid.pending_wrap = false
+    } else if final_b == 72 || final_b == 102 {
+        r1 := t.csi_param(0, 1)
+        c1 := t.csi_param(1, 1)
+        t.grid.set_cursor_pos(r1, c1)
+    } else if final_b == 73 {
+        t.grid.tab_forward(t.csi_param(0, 1))
+    } else if final_b == 74 {
+        t.grid.erase_in_display(t.csi_param_raw(0, 0))
+    } else if final_b == 75 {
+        t.grid.erase_in_line(t.csi_param_raw(0, 0))
+    } else if final_b == 76 {
+        t.grid.insert_lines(t.csi_param(0, 1))
+    } else if final_b == 77 {
+        t.grid.delete_lines(t.csi_param(0, 1))
+    } else if final_b == 80 {
+        t.grid.delete_chars(t.csi_param(0, 1))
+    } else if final_b == 83 {
+        st := t.grid.scroll_top
+        sb := t.grid.scroll_bottom
+        t.grid.scroll_up_region(st, sb, t.csi_param(0, 1), false)
+    } else if final_b == 84 {
+        st := t.grid.scroll_top
+        sb := t.grid.scroll_bottom
+        t.grid.scroll_down_region(st, sb, t.csi_param(0, 1))
+    } else if final_b == 88 {
+        t.grid.erase_chars(t.csi_param(0, 1))
+    } else if final_b == 90 {
+        t.grid.tab_backward(t.csi_param(0, 1))
+    } else if final_b == 64 {
+        t.grid.insert_blank_chars(t.csi_param(0, 1))
+    } else if final_b == 98 {
+        n := pcore.clamp_i(t.csi_param(0, 1), 1, 4096)
+        cp := t.grid.last_printed_cp
+        lid := t.osc.active_link_id
+        for _ in 0:n {
+            t.grid.put_codepoint(cp, lid)
+        }
+    } else if final_b == 99 {
+        t.reply_buf = t.reply_buf + pcore.esc() + "[?62;22c"
+    } else if final_b == 100 {
+        r1 := t.csi_param(0, 1)
+        cc1 := t.grid.cur_col + 1
+        t.grid.set_cursor_pos(r1, cc1)
+    } else if final_b == 103 {
+        mode := t.csi_param_raw(0, 0)
+        if mode == 0 && t.grid.cur_col < t.grid.tabs.len {
+            cc := t.grid.cur_col
+            t.grid.tabs[cc] = false
+        } else if mode == 3 {
+            for i in 0:t.grid.tabs.len { t.grid.tabs[i] = false }
+        }
+    } else if final_b == 104 || final_b == 108 {
+        en := final_b == 104
+        for i in 0:t.param_count {
+            pm := t.csi_param_raw(i, 0)
+            if pm == 4 { t.grid.insert_mode = en }
+            else if pm == 20 { t.linefeed_newline = en }
+        }
+    } else if final_b == 109 {
+        t.dispatch_sgr()
+    } else if final_b == 110 {
+        ps := t.csi_param_raw(0, 0)
+        if ps == 5 {
+            t.reply_buf = t.reply_buf + pcore.esc() + "[0n"
+        } else if ps == 6 {
+            $r1 := t.grid.cur_row + 1
+            if t.grid.origin_mode { r1 = pcore.max_i(1, t.grid.cur_row - t.grid.scroll_top + 1) }
+            c1 := t.grid.cur_col + 1
+            t.reply_buf = t.reply_buf + pcore.esc() + "[" + str(r1) + ";" + str(c1) + "R"
+        }
+    } else if final_b == 114 {
+        top1 := t.csi_param_raw(0, 1)
+        bot1 := t.csi_param_raw(1, t.grid.rows)
+        t.grid.set_scroll_region(top1, bot1)
+    } else if final_b == 115 {
+        t.grid.save_cursor()
+    } else if final_b == 117 {
+        t.grid.restore_cursor()
+    }
+}
+
+fn (t $&Terminal) dispatch_esc(final_b int) {
+    t.esc_count += i64(1)
+    if t.intermediates.len == 0 {
+        if final_b == 55 { t.grid.save_cursor() }
+        else if final_b == 56 { t.grid.restore_cursor() }
+        else if final_b == 68 { t.grid.linefeed(false) }
+        else if final_b == 69 {
+            t.grid.carriage_return()
+            t.grid.linefeed(false)
+        } else if final_b == 72 {
+            if t.grid.cur_col < t.grid.tabs.len {
+                cc := t.grid.cur_col
+                t.grid.tabs[cc] = true
+            }
+        } else if final_b == 77 {
+            t.grid.reverse_index()
+        } else if final_b == 99 {
+            t.reset_full()
+        }
+        <<
+    }
+    if t.intermediates == "(" {
+        t.grid.charset_g0 = pcore.sel_i(final_b == 48, CHARSET_DEC_SPECIAL, CHARSET_ASCII)
+    } else if t.intermediates == ")" {
+        t.grid.charset_g1 = pcore.sel_i(final_b == 48, CHARSET_DEC_SPECIAL, CHARSET_ASCII)
+    } else if t.intermediates == "#" && final_b == 56 {
+        e_cell := Cell{cp: 69, fg: COLOR_DEFAULT, bg: COLOR_DEFAULT, ul_color: COLOR_DEFAULT, attrs: 0, cluster_id: 0, link_id: 0}
+        rows := t.grid.rows
+        cols := t.grid.cols
+        for r in 0:rows {
+            row := t.grid.screen_row_mut(r)
+            for c in 0:cols { row.cells[c] = e_cell }
+            row.dirty = true
+        }
+    }
+}
+
+fn (t $&Terminal) finish_osc() {
+    t.osc_count += i64(1)
+    $mrow := -1
+    $mkind := MARK_NONE
+    $mexit := 0
+    $mdur := 0
+    $orep := ""
+    if pcore.starts_with(&t.osc_buf, "133;C") && t.osc.active_mark_idx >= 0 && t.osc.active_mark_idx < t.osc.marks.len {
+        mi := t.osc.active_mark_idx
+        p_abs := t.osc.marks[mi].abs_row
+        p_col := t.osc.marks[mi].input_col
+        c_abs := t.grid.cur_abs_row()
+        txt := t.grid.extract_text_range(p_abs, p_col, c_abs, t.grid.cols - 1)
+        t.osc.marks[mi].cmd_text = txt
+    }
+    cur_abs := t.grid.cur_abs_row()
+    cur_c := t.grid.cur_col
+    t.osc.dispatch(&t.osc_buf, cur_abs, cur_c, $&mrow, $&mkind, $&mexit, $&mdur, $&orep)
+    if orep.len > 0 {
+        t.reply_buf = t.reply_buf + orep
+    }
+    if mrow >= 0 && mkind != MARK_NONE {
+        t.grid.set_abs_row_mark(mrow, mkind, mexit, mdur)
+    }
+    t.grid.mark_all_dirty()
+    t.osc_buf = ""
+    t.str_esc_seen = false
+}
+
+fn (t $&Terminal) csi_push_digit(d int) {
+    if t.param_count == 0 {
+        t.param_count = 1
+        t.params[0] = 0
+        t.param_has_val[0] = false
+        t.param_is_sub[0] = false
+    }
+    idx := t.param_count - 1
+    if idx < 32 {
+        cur := t.params[idx]
+        t.params[idx] = pcore.min_i(65535, cur * 10 + d)
+        t.param_has_val[idx] = true
+    }
+}
+
+fn (t $&Terminal) csi_next_param(is_colon bool) {
+    if t.param_count == 0 {
+        t.param_count = 1
+        t.params[0] = 0
+        t.param_has_val[0] = false
+        t.param_is_sub[0] = false
+    }
+    if t.param_count < 32 {
+        idx := t.param_count
+        t.params[idx] = 0
+        t.param_has_val[idx] = false
+        t.param_is_sub[idx] = is_colon
+        t.param_count += 1
+    }
+}
+
+fn (t $&Terminal) feed_utf8_lead_or_cont(b int) {
+    lid := t.osc.active_link_id
+    if t.utf8_need == 0 {
+        if b >= 0xC2 && b <= 0xDF {
+            t.utf8_buf[0] = u8(b)
+            t.utf8_len = 1
+            t.utf8_need = 2
+        } else if b >= 0xE0 && b <= 0xEF {
+            t.utf8_buf[0] = u8(b)
+            t.utf8_len = 1
+            t.utf8_need = 3
+        } else if b >= 0xF0 && b <= 0xF4 {
+            t.utf8_buf[0] = u8(b)
+            t.utf8_len = 1
+            t.utf8_need = 4
+        } else {
+            t.grid.put_codepoint(pcore.UNICODE_REPLACEMENT, lid)
+        }
+        <<
+    }
+    if (b & 0xC0) != 0x80 {
+        t.utf8_len = 0
+        t.utf8_need = 0
+        t.grid.put_codepoint(pcore.UNICODE_REPLACEMENT, lid)
+        if b >= 0x20 && b <= 0x7E {
+            t.grid.put_codepoint(b, lid)
+        } else if b >= 0x80 {
+            t.feed_utf8_lead_or_cont(b)
+        } else {
+            t.execute_c0(b)
+        }
+        <<
+    }
+    ulen := t.utf8_len
+    t.utf8_buf[ulen] = u8(b)
+    t.utf8_len = ulen + 1
+    if t.utf8_len < t.utf8_need { << }
+    $tmp := ""
+    for k in 0:t.utf8_need { tmp.push_byte(int(t.utf8_buf[k])) }
+    $step := 0
+    cp := pcore.utf8_decode_at(&tmp, 0, $&step)
+    need_was := t.utf8_need
+    t.utf8_len = 0
+    t.utf8_need = 0
+    if step == need_was {
+        t.grid.put_codepoint(cp, lid)
+    } else {
+        t.grid.put_codepoint(pcore.UNICODE_REPLACEMENT, lid)
+    }
+}
+
+fn (t $&Terminal) step_non_ground(b int) {
+    if t.state == ST_OSC_STRING {
+        if t.str_esc_seen {
+            t.str_esc_seen = false
+            t.finish_osc()
+            if b == 0x5C {
+                t.state = ST_GROUND
+            } else {
+                t.intermediates = ""
+                t.state = ST_ESCAPE
+                t.step_non_ground(b)
+            }
+            <<
+        }
+        if b == 0x07 || b == 0x9C {
+            t.finish_osc()
+            t.state = ST_GROUND
+            <<
+        }
+        if b == 0x1B {
+            t.str_esc_seen = true
+            <<
+        }
+        if b == 0x18 || b == 0x1A {
+            t.osc_buf = ""
+            t.str_esc_seen = false
+            t.state = ST_GROUND
+            <<
+        }
+        push_byte_cap($&t.osc_buf, b, 8192)
+        <<
+    }
+    if t.state == ST_DCS_PASSTHROUGH || t.state == ST_DCS_IGNORE || t.state == ST_SOS_PM_APC {
+        if t.str_esc_seen {
+            t.str_esc_seen = false
+            if b == 0x5C {
+                t.dcs_buf = ""
+                t.state = ST_GROUND
+            } else {
+                t.dcs_buf = ""
+                t.intermediates = ""
+                t.state = ST_ESCAPE
+                t.step_non_ground(b)
+            }
+            <<
+        }
+        if b == 0x1B {
+            t.str_esc_seen = true
+            <<
+        }
+        if b == 0x9C || b == 0x18 || b == 0x1A {
+            t.dcs_buf = ""
+            t.state = ST_GROUND
+            <<
+        }
+        if t.state == ST_DCS_PASSTHROUGH {
+            push_byte_cap($&t.dcs_buf, b, 4096)
+        }
+        <<
+    }
+
+    if b == 0x1B {
+        t.intermediates = ""
+        t.state = ST_ESCAPE
+        <<
+    }
+    if b == 0x18 || b == 0x1A {
+        t.state = ST_GROUND
+        <<
+    }
+    if b < 0x20 {
+        t.execute_c0(b)
+        <<
+    }
+    if b == 0x7F { << }
+
+    if t.state == ST_ESCAPE {
+        if b == 0x5B {
+            t.csi_clear()
+            t.state = ST_CSI_ENTRY
+        } else if b == 0x5D {
+            t.osc_buf = ""
+            t.str_esc_seen = false
+            t.state = ST_OSC_STRING
+        } else if b == 0x50 {
+            t.csi_clear()
+            t.dcs_buf = ""
+            t.str_esc_seen = false
+            t.state = ST_DCS_ENTRY
+        } else if b == 0x58 || b == 0x5E || b == 0x5F {
+            t.str_esc_seen = false
+            t.state = ST_SOS_PM_APC
+        } else if b >= 0x20 && b <= 0x2F {
+            push_byte_cap($&t.intermediates, b, 8)
+            t.state = ST_ESCAPE_INTERMEDIATE
+        } else if b >= 0x30 && b <= 0x7E {
+            t.dispatch_esc(b)
+            t.state = ST_GROUND
+        }
+        <<
+    }
+    if t.state == ST_ESCAPE_INTERMEDIATE {
+        if b >= 0x20 && b <= 0x2F {
+            push_byte_cap($&t.intermediates, b, 8)
+        } else if b >= 0x30 && b <= 0x7E {
+            t.dispatch_esc(b)
+            t.state = ST_GROUND
+        }
+        <<
+    }
+    if t.state == ST_CSI_ENTRY || t.state == ST_CSI_PARAM {
+        if t.state == ST_CSI_ENTRY && b >= 0x3C && b <= 0x3F {
+            t.priv_prefix = b
+            t.state = ST_CSI_PARAM
+        } else if b >= 0x30 && b <= 0x39 {
+            t.csi_push_digit(b - 48)
+            t.state = ST_CSI_PARAM
+        } else if b == 0x3B {
+            t.csi_next_param(false)
+            t.state = ST_CSI_PARAM
+        } else if b == 0x3A {
+            t.csi_next_param(true)
+            t.state = ST_CSI_PARAM
+        } else if b >= 0x3C && b <= 0x3F {
+            t.state = ST_CSI_IGNORE
+        } else if b >= 0x20 && b <= 0x2F {
+            push_byte_cap($&t.intermediates, b, 8)
+            t.state = ST_CSI_INTERMEDIATE
+        } else if b >= 0x40 && b <= 0x7E {
+            t.dispatch_csi(b)
+            t.state = ST_GROUND
+        }
+        <<
+    }
+    if t.state == ST_CSI_INTERMEDIATE {
+        if b >= 0x20 && b <= 0x2F {
+            push_byte_cap($&t.intermediates, b, 8)
+        } else if b >= 0x30 && b <= 0x3F {
+            t.state = ST_CSI_IGNORE
+        } else if b >= 0x40 && b <= 0x7E {
+            t.dispatch_csi(b)
+            t.state = ST_GROUND
+        }
+        <<
+    }
+    if t.state == ST_CSI_IGNORE {
+        if b >= 0x40 && b <= 0x7E { t.state = ST_GROUND }
+        <<
+    }
+    if t.state == ST_DCS_ENTRY || t.state == ST_DCS_PARAM || t.state == ST_DCS_INTERMEDIATE {
+        if b >= 0x20 && b <= 0x2F {
+            t.state = ST_DCS_INTERMEDIATE
+        } else if b >= 0x30 && b <= 0x3F {
+            t.state = ST_DCS_PARAM
+        } else if b >= 0x40 && b <= 0x7E {
+            t.state = ST_DCS_PASSTHROUGH
+        }
+    }
+}
+
+pub fn (t $&Terminal) feed(chunk &string) {
+    n := chunk.len
+    if n == 0 { << }
+    t.bytes_processed += i64(n)
+    $i := 0
+    while i < n {
+        if t.state == ST_GROUND && t.utf8_need == 0 {
+            if t.grid.active_charset() == CHARSET_ASCII && !t.grid.insert_mode {
+                end_run := pcore.simd_scan_ascii_printable(chunk, i, n)
+                if end_run > i {
+                    lid := t.osc.active_link_id
+                    t.grid.put_ascii_run(chunk, i, end_run, lid)
+                    t.simd_fast_bytes += i64(end_run - i)
+                    i = end_run
+                    if i >= n { <- }
+                }
+            }
+            b := (*chunk)[i] & 255
+            i += 1
+            if b >= 0x20 && b <= 0x7E {
+                lid := t.osc.active_link_id
+                t.grid.put_codepoint(b, lid)
+            } else if b == 0x1B {
+                t.intermediates = ""
+                t.state = ST_ESCAPE
+            } else if b < 0x20 {
+                t.execute_c0(b)
+            } else if b == 0x7F {
+                // Ignore DEL in GROUND
+            } else {
+                t.feed_utf8_lead_or_cont(b)
+            }
+        } else if t.state == ST_GROUND && t.utf8_need > 0 {
+            b := (*chunk)[i] & 255
+            i += 1
+            if b == 0x1B {
+                t.utf8_len = 0
+                t.utf8_need = 0
+                lid := t.osc.active_link_id
+                t.grid.put_codepoint(pcore.UNICODE_REPLACEMENT, lid)
+                t.intermediates = ""
+                t.state = ST_ESCAPE
+            } else {
+                t.feed_utf8_lead_or_cont(b)
+            }
+        } else {
+            b := (*chunk)[i] & 255
+            i += 1
+            t.step_non_ground(b)
+        }
+    }
+}

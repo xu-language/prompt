@@ -1,0 +1,348 @@
+@prompt/render
+
+pcore #prompt/core
+plat #prompt/platform
+pvt #prompt/vt
+
+pub const GUTTER_W = 14
+pub const SCROLLBAR_W = 6
+
+pub struct PaneViewport {
+    pub x int
+    pub y int
+    pub w int
+    pub h int
+    pub focused bool
+}
+
+pub struct PaneStyle {
+    pub pad_x int
+    pub pad_y int
+    pub show_gutter bool
+    pub scrollbar_mode int
+    pub dim_inactive_pct int
+    pub bold_is_bright bool
+    pub show_border bool
+}
+
+pub fn pane_style_from_config(cfg &pcore.PromptConfig, multi_pane bool) PaneStyle {
+    << PaneStyle{
+        pad_x: cfg.window_padding_x,
+        pad_y: cfg.window_padding_y,
+        show_gutter: cfg.show_semantic_gutter,
+        scrollbar_mode: cfg.scrollbar_mode,
+        dim_inactive_pct: pcore.sel_i(multi_pane, cfg.pane_dim_inactive_pct, 0),
+        bold_is_bright: cfg.bold_is_bright,
+        show_border: multi_pane || cfg.chrome_style != pcore.CHROME_ZEN
+    }
+}
+
+pub fn pane_left_inset(style &PaneStyle) int {
+    << pcore.sel_i(style.show_gutter, GUTTER_W, 0) + pcore.max_i(2, style.pad_x)
+}
+
+pub fn pane_right_inset(style &PaneStyle) int {
+    sb := pcore.sel_i(style.scrollbar_mode == pcore.SCROLLBAR_NEVER, 0, SCROLLBAR_W + 2)
+    << sb + pcore.max_i(2, style.pad_x)
+}
+
+// Crisp geometric box-drawing & block elements so TUI borders connect seamlessly with 0px gaps.
+fn try_draw_geometric_cell(
+    raster $&plat.SwRaster,
+    cp int,
+    cx int,
+    cy int,
+    cw int,
+    ch int,
+    rgb int
+) bool {
+    mx := cx + cw / 2
+    my := cy + ch / 2
+    if cp == 0x2500 {
+        raster.fill_rect(cx, my, cw, 1, rgb)
+        << true
+    }
+    if cp == 0x2502 {
+        raster.fill_rect(mx, cy, 1, ch, rgb)
+        << true
+    }
+    if cp == 0x250C {
+        raster.fill_rect(mx, my, cw - (mx - cx), 1, rgb)
+        raster.fill_rect(mx, my, 1, ch - (my - cy), rgb)
+        << true
+    }
+    if cp == 0x2510 {
+        raster.fill_rect(cx, my, mx - cx + 1, 1, rgb)
+        raster.fill_rect(mx, my, 1, ch - (my - cy), rgb)
+        << true
+    }
+    if cp == 0x2514 {
+        raster.fill_rect(mx, my, cw - (mx - cx), 1, rgb)
+        raster.fill_rect(mx, cy, 1, my - cy + 1, rgb)
+        << true
+    }
+    if cp == 0x2518 {
+        raster.fill_rect(cx, my, mx - cx + 1, 1, rgb)
+        raster.fill_rect(mx, cy, 1, my - cy + 1, rgb)
+        << true
+    }
+    if cp == 0x251C {
+        raster.fill_rect(mx, cy, 1, ch, rgb)
+        raster.fill_rect(mx, my, cw - (mx - cx), 1, rgb)
+        << true
+    }
+    if cp == 0x2524 {
+        raster.fill_rect(mx, cy, 1, ch, rgb)
+        raster.fill_rect(cx, my, mx - cx + 1, 1, rgb)
+        << true
+    }
+    if cp == 0x252C {
+        raster.fill_rect(cx, my, cw, 1, rgb)
+        raster.fill_rect(mx, my, 1, ch - (my - cy), rgb)
+        << true
+    }
+    if cp == 0x2534 {
+        raster.fill_rect(cx, my, cw, 1, rgb)
+        raster.fill_rect(mx, cy, 1, my - cy + 1, rgb)
+        << true
+    }
+    if cp == 0x253C {
+        raster.fill_rect(cx, my, cw, 1, rgb)
+        raster.fill_rect(mx, cy, 1, ch, rgb)
+        << true
+    }
+    if cp == 0x2588 {
+        raster.fill_rect(cx, cy, cw, ch, rgb)
+        << true
+    }
+    if cp == 0x2580 {
+        raster.fill_rect(cx, cy, cw, ch / 2, rgb)
+        << true
+    }
+    if cp == 0x2584 {
+        raster.fill_rect(cx, cy + ch / 2, cw, ch - ch / 2, rgb)
+        << true
+    }
+    << false
+}
+
+fn draw_curly_underline(raster $&plat.SwRaster, x int, y int, w int, rgb int) {
+    for dx in 0:w {
+        phase := dx & 3
+        $dy := 0
+        if phase == 1 { dy = -1 }
+        else if phase == 3 { dy = 1 }
+        raster.put_pixel_blend(x + dx, y + dy, rgb, 240)
+    }
+}
+
+fn cell_is_selected(grid &pvt.ScreenGrid, abs_row int, col int) bool {
+    if !grid.sel_active { << false }
+    $sa := grid.sel_start_abs
+    $sc := grid.sel_start_col
+    $ea := grid.sel_end_abs
+    $ec := grid.sel_end_col
+    if sa > ea || (sa == ea && sc > ec) {
+        sa = grid.sel_end_abs
+        sc = grid.sel_end_col
+        ea = grid.sel_start_abs
+        ec = grid.sel_start_col
+    }
+    if abs_row < sa || abs_row > ea { << false }
+    if abs_row == sa && col < sc { << false }
+    if abs_row == ea && col > ec { << false }
+    << true
+}
+
+pub fn render_terminal_pane(
+    raster $&plat.SwRaster,
+    fonts $&FontContext,
+    term $&pvt.Terminal,
+    base_theme &pcore.TermTheme,
+    vp &PaneViewport,
+    style &PaneStyle,
+    search_hit_abs int,
+    force_full bool
+) {
+    if vp.w <= 16 || vp.h <= 16 { << }
+    // Apply per-pane OSC 10/11/12 dynamic color overrides
+    $eff_theme := pcore.theme_clone(base_theme)
+    if term.osc.dynamic_fg >= 0 { eff_theme.fg_rgb = term.osc.dynamic_fg }
+    if term.osc.dynamic_bg >= 0 { eff_theme.canvas_bg = term.osc.dynamic_bg }
+    if term.osc.dynamic_cursor >= 0 { eff_theme.cursor_rgb = term.osc.dynamic_cursor }
+
+    cw := fonts.cell_w
+    ch := fonts.cell_h
+    pad_top := pcore.max_i(2, style.pad_y)
+    grid_x0 := vp.x + pane_left_inset(style)
+    grid_y0 := vp.y + pad_top
+    cx1 := vp.x + vp.w - pcore.sel_i(style.scrollbar_mode == pcore.SCROLLBAR_NEVER, 2, SCROLLBAR_W + 2)
+    cy1 := vp.y + vp.h - 2
+
+    if force_full {
+        raster.fill_rect(vp.x, vp.y, vp.w, vp.h, eff_theme.canvas_bg)
+    }
+
+    base_abs := term.grid.viewport_abs_start()
+    rows := term.grid.rows
+    cols := term.grid.cols
+
+    for vis_r in 0:rows {
+        row_y := grid_y0 + vis_r * ch
+        if row_y + ch > vp.y + vp.h { <- }
+        abs_r := base_abs + vis_r
+        $row := pvt.TermRow{cells: []pvt.Cell{}, dirty: false, wrapped: false, mark_kind: 0, mark_exit: 0, mark_dur_ms: 0}
+        if !term.grid.row_by_abs(abs_r, $&row) { -> }
+        is_cur_row := !term.grid.using_alt && term.grid.view_offset == 0 && vis_r == term.grid.cur_row
+        is_alt_cur := term.grid.using_alt && vis_r == term.grid.cur_row
+        if !force_full && !row.dirty && !is_cur_row && !is_alt_cur && abs_r != search_hit_abs {
+            ->
+        }
+        row_bg := pcore.sel_i(abs_r == search_hit_abs, eff_theme.selection_bg, eff_theme.canvas_bg)
+        raster.fill_rect(vp.x + 1, row_y, vp.w - 2, ch, row_bg)
+
+        // Optional OSC 133 Semantic Prompt Gutter Badge
+        if style.show_gutter && row.mark_kind != pvt.MARK_NONE {
+            $mcol := pcore.XU_SKY
+            if row.mark_kind == pvt.MARK_DONE_OK { mcol = pcore.XU_SUCCESS }
+            else if row.mark_kind == pvt.MARK_DONE_ERR { mcol = pcore.XU_BRAND_GLOW }
+            bx := vp.x + 4
+            by := row_y + (ch - 6) / 2
+            raster.fill_rect(bx, by, 6, 6, mcol)
+        }
+
+        $c := 0
+        while c < cols && c < row.cells.len {
+            cell := row.cells[c]
+            if (cell.attrs & pvt.ATTR_WIDE_CONT) != 0 {
+                c += 1
+                ->
+            }
+            is_wide := (cell.attrs & pvt.ATTR_WIDE) != 0
+            span_cols := pcore.sel_i(is_wide, 2, 1)
+            cell_x := grid_x0 + c * cw
+            span_w := span_cols * cw
+            if cell_x >= cx1 { <- }
+
+            is_bold := (cell.attrs & pvt.ATTR_BOLD) != 0
+            $fg_rgb := pvt.resolve_color_rgb(cell.fg, eff_theme.fg_rgb, &eff_theme, is_bold && style.bold_is_bright)
+            $bg_rgb := pvt.resolve_color_rgb(cell.bg, eff_theme.canvas_bg, &eff_theme, false)
+            if (cell.attrs & pvt.ATTR_INVERSE) != 0 {
+                tmp := fg_rgb
+                fg_rgb = bg_rgb
+                bg_rgb = tmp
+            }
+            if (cell.attrs & pvt.ATTR_DIM) != 0 { fg_rgb = pcore.dim_rgb(fg_rgb, bg_rgb) }
+            if (cell.attrs & pvt.ATTR_HIDDEN) != 0 { fg_rgb = bg_rgb }
+            ul_rgb := pcore.sel_i(cell.ul_color == pvt.COLOR_DEFAULT, fg_rgb, pvt.resolve_color_rgb(cell.ul_color, fg_rgb, &eff_theme, false))
+
+            if cell_is_selected(&term.grid, abs_r, c) {
+                bg_rgb = eff_theme.selection_bg
+            }
+            if bg_rgb != row_bg {
+                raster.fill_rect(cell_x, row_y, pcore.min_i(span_w, cx1 - cell_x), ch, bg_rgb)
+            }
+
+            if cell.cp > 32 {
+                if !try_draw_geometric_cell(raster, cell.cp, cell_x, row_y, span_w, ch, fg_rgb) {
+                    is_italic := (cell.attrs & pvt.ATTR_ITALIC) != 0
+                    fonts.draw_mono_cp(raster, cell.cp, cell_x, row_y, span_w, fg_rgb, is_bold, is_italic, grid_x0, grid_y0, cx1, cy1)
+                }
+            }
+
+            ul_y := row_y + fonts.ascent + 2
+            if (cell.attrs & pvt.ATTR_CURLY_UL) != 0 && ul_y < row_y + ch {
+                draw_curly_underline(raster, cell_x, ul_y, span_w, ul_rgb)
+            } else if (cell.attrs & pvt.ATTR_DOUBLE_UL) != 0 && ul_y < row_y + ch {
+                raster.fill_rect(cell_x, ul_y - 1, span_w, 1, ul_rgb)
+                raster.fill_rect(cell_x, ul_y + 1, span_w, 1, ul_rgb)
+            } else if (cell.attrs & pvt.ATTR_UNDERLINE) != 0 && ul_y < row_y + ch {
+                raster.fill_rect(cell_x, ul_y, span_w, 1, ul_rgb)
+            } else if cell.link_id > 0 && ul_y < row_y + ch {
+                $dx := 0
+                while dx < span_w {
+                    raster.put_pixel_blend(cell_x + dx, ul_y, pcore.XU_SKY, 185)
+                    dx += 2
+                }
+            }
+            if (cell.attrs & pvt.ATTR_STRIKE) != 0 {
+                raster.fill_rect(cell_x, row_y + ch / 2, span_w, 1, fg_rgb)
+            }
+            c += span_cols
+        }
+
+        if style.show_gutter && ((row.mark_kind == pvt.MARK_DONE_OK && row.mark_dur_ms >= 5) || row.mark_kind == pvt.MARK_DONE_ERR) {
+            $badge := str(row.mark_dur_ms) + "ms"
+            $bcol := eff_theme.muted_rgb
+            if row.mark_kind == pvt.MARK_DONE_ERR {
+                badge = "exit " + str(row.mark_exit)
+                bcol = pcore.XU_BRAND_GLOW
+            }
+            bw := fonts.ui_text_width(10.5, &badge) + 10
+            bx := cx1 - bw - 4
+            if bx > grid_x0 + 120 {
+                raster.fill_rect(bx, row_y + 2, bw, ch - 4, eff_theme.elevated_bg)
+                raster.draw_border(bx, row_y + 2, bw, ch - 4, eff_theme.border_rgb)
+                _ := fonts.draw_ui_text(raster, bx + 5, row_y + 3, 10.5, bcol, 240, false, &badge, bx, row_y, cx1, row_y + ch)
+            }
+        }
+    }
+
+    // Cursor Rendering
+    if term.grid.cursor_visible && (term.grid.using_alt || term.grid.view_offset == 0) {
+        cr := term.grid.cur_row
+        cc := term.grid.cur_col
+        if cr >= 0 && cr < rows && cc >= 0 && cc < cols {
+            cur_x := grid_x0 + cc * cw
+            cur_y := grid_y0 + cr * ch
+            $cur_w := cw
+            cur_row_ref := term.grid.screen_row(cr)
+            if cc < cur_row_ref.cells.len && (cur_row_ref.cells[cc].attrs & pvt.ATTR_WIDE) != 0 {
+                cur_w = cw * 2
+            }
+            if cur_x + cur_w <= cx1 && cur_y + ch <= vp.y + vp.h {
+                shape := term.grid.cursor_shape
+                if !vp.focused {
+                    raster.draw_border(cur_x, cur_y + 1, cur_w, ch - 2, eff_theme.cursor_rgb)
+                } else if shape == pcore.CURSOR_BAR {
+                    raster.fill_rect(cur_x, cur_y + 1, 2, ch - 2, eff_theme.cursor_rgb)
+                } else if shape == pcore.CURSOR_UNDERLINE {
+                    raster.fill_rect(cur_x, cur_y + ch - 3, cur_w, 2, eff_theme.cursor_rgb)
+                } else {
+                    raster.fill_rect_alpha(cur_x, cur_y + 1, cur_w, ch - 2, eff_theme.cursor_rgb, 175)
+                }
+            }
+        }
+    }
+
+    // Scrollback Scrollbar Thumb (Auto / Always / Never)
+    show_sb := style.scrollbar_mode == pcore.SCROLLBAR_ALWAYS ||
+               (style.scrollbar_mode == pcore.SCROLLBAR_AUTO && !term.grid.using_alt && term.grid.scrollback.count > 0)
+    if show_sb {
+        sb_x := vp.x + vp.w - SCROLLBAR_W - 1
+        sb_y := vp.y + 4
+        sb_h := vp.h - 8
+        $total_lines := term.grid.scrollback.count + rows
+        if total_lines < 1 { total_lines = 1 }
+        thumb_h := pcore.clamp_i((sb_h * rows) / total_lines, 20, sb_h)
+        $max_off := term.grid.scrollback.count
+        if max_off < 1 { max_off = 1 }
+        off := pcore.clamp_i(term.grid.view_offset, 0, term.grid.scrollback.count)
+        thumb_y := sb_y + ((sb_h - thumb_h) * (max_off - off)) / max_off
+        tcol := pcore.sel_i(off > 0, pcore.XU_AMBER, eff_theme.border_rgb)
+        raster.fill_rect(sb_x, thumb_y, SCROLLBAR_W - 1, thumb_h, tcol)
+    }
+
+    // Inactive Split-Pane Dimming Veil (iTerm2 signature visual focus aid)
+    if !vp.focused && style.dim_inactive_pct > 0 {
+        veil_alpha := pcore.clamp_i((style.dim_inactive_pct * 255) / 100, 0, 170)
+        veil_rgb := pcore.sel_i(eff_theme.is_dark, 0x050508, 0xCBD5E1)
+        raster.fill_rect_alpha(vp.x + 1, vp.y + 1, vp.w - 2, vp.h - 2, veil_rgb, veil_alpha)
+    }
+
+    if style.show_border {
+        border_col := pcore.sel_i(vp.focused, eff_theme.accent_rgb, eff_theme.border_rgb)
+        raster.draw_border(vp.x, vp.y, vp.w, vp.h, border_col)
+    }
+    term.grid.clear_dirty_flags()
+}

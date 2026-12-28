@@ -1,0 +1,239 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+prend #prompt/render
+
+const PREF_W = 436
+const PREF_H = 428
+
+fn draw_pill_btn(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    x int,
+    y int,
+    w int,
+    h int,
+    active bool,
+    label string
+) {
+    bg := pcore.sel_i(active, theme.accent_rgb, theme.surface_bg)
+    bdr := pcore.sel_i(active, pcore.XU_BRAND_GLOW, theme.border_rgb)
+    fg := pcore.sel_i(active, 0xFFFFFF, theme.fg_rgb)
+    raster.fill_rect(x, y, w, h, bg)
+    raster.draw_border(x, y, w, h, bdr)
+    tw := fonts.ui_text_width(11.5, &label)
+    tx := x + pcore.max_i(4, (w - tw) / 2)
+    _ := fonts.draw_ui_text(raster, tx, y + 4, 11.5, fg, 250, active, &label, x + 2, y + 1, x + w - 2, y + h - 1)
+}
+
+pub fn prefs_panel_bounds(win_w int, win_h int, out_x $&int, out_y $&int, out_w $&int, out_h $&int) {
+    pw := pcore.min_i(PREF_W, win_w - 24)
+    ph := pcore.min_i(PREF_H, win_h - 48)
+    *out_w = pw
+    *out_h = ph
+    *out_x = pcore.max_i(12, win_w - pw - 16)
+    *out_y = pcore.max_i(12, pcore.TITLEBAR_H + 10)
+}
+
+pub fn render_prefs_drawer(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    app &PromptApp
+) {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    th := &app.theme
+
+    // Drop shadow + Elevated card
+    raster.fill_rect_alpha(px + 4, py + 5, pw, ph, 0x000000, 120)
+    raster.fill_rect(px, py, pw, ph, th.elevated_bg)
+    raster.draw_border(px, py, pw, ph, th.accent_rgb)
+    raster.fill_rect(px, py, pw, 32, th.surface_bg)
+    raster.fill_rect(px, py + 31, pw, 1, th.border_rgb)
+
+    ttl := pi18n.tr(app.locale, "prefs_title")
+    _ := fonts.draw_ui_text(raster, px + 14, py + 7, 12.5, th.fg_rgb, 255, true, &ttl, px + 8, py + 2, px + pw - 36, py + 30)
+    close_s := "X"
+    draw_pill_btn(raster, fonts, th, px + pw - 32, py + 5, 24, 22, false, close_s)
+
+    lx := px + 14
+    // Section 1: Scene Profiles (y + 42)
+    s_prof := pi18n.tr(app.locale, "lbl_profile")
+    _ := fonts.draw_ui_text(raster, lx, py + 40, 11.5, th.muted_rgb, 240, true, &s_prof, lx, py + 36, px + pw - 14, py + 58)
+    profs := ["default", "coding", "presentation", "ops"]
+    for i in 0:4 {
+        bx := lx + i * 102
+        draw_pill_btn(raster, fonts, th, bx, py + 58, 96, 24, app.cfg.active_profile == profs[i], profs[i])
+    }
+
+    // Section 2: 6 Built-in Color Schemes (2x3 grid at y + 94)
+    s_thm := pi18n.tr(app.locale, "lbl_theme")
+    _ := fonts.draw_ui_text(raster, lx, py + 92, 11.5, th.muted_rgb, 240, true, &s_thm, lx, py + 88, px + pw - 14, py + 110)
+    tnames := pcore.builtin_theme_names()
+    tlabels := ["Obsidian", "Paper", "Dracula", "Nord", "Solarized", "Gruvbox"]
+    for ti in 0:6 {
+        col := ti % 3
+        row := ti / 3
+        bx := lx + col * 136
+        by := py + 110 + row * 28
+        draw_pill_btn(raster, fonts, th, bx, by, 130, 24, app.cfg.theme_name == tnames[ti], tlabels[ti])
+    }
+
+    // Section 3: Chrome Layout Mode (Full / Compact / Zen at y + 176)
+    s_chr := pi18n.tr(app.locale, "lbl_chrome")
+    _ := fonts.draw_ui_text(raster, lx, py + 174, 11.5, th.muted_rgb, 240, true, &s_chr, lx, py + 170, px + pw - 14, py + 192)
+    clbls := ["Full", "Compact", "Zen"]
+    for ci in 0:3 {
+        draw_pill_btn(raster, fonts, th, lx + ci * 136, py + 192, 130, 24, app.cfg.chrome_style == ci, clbls[ci])
+    }
+
+    // Section 4: Font Size & Line Height (y + 226)
+    s_fnt := pi18n.tr(app.locale, "lbl_font") + ": " + str(app.cfg.font_size) + "px · " + str(app.cfg.line_height_pct) + "%"
+    _ := fonts.draw_ui_text(raster, lx, py + 226, 11.5, th.muted_rgb, 240, true, &s_fnt, lx, py + 222, px + pw - 14, py + 244)
+    draw_pill_btn(raster, fonts, th, lx, py + 244, 62, 24, false, "A-")
+    draw_pill_btn(raster, fonts, th, lx + 68, py + 244, 62, 24, false, "A+")
+    lhs := [100, 115, 130]
+    lh_lbls := ["100%", "115%", "130%"]
+    for li in 0:3 {
+        draw_pill_btn(raster, fonts, th, lx + 142 + li * 90, py + 244, 84, 24, app.cfg.line_height_pct == lhs[li], lh_lbls[li])
+    }
+
+    // Section 5: Padding & Inactive Split-Pane Dimming (y + 278)
+    s_pad := pi18n.tr(app.locale, "lbl_padding") + ": pad=" + str(app.cfg.window_padding_x) + "px · dim=" + str(app.cfg.pane_dim_inactive_pct) + "%"
+    _ := fonts.draw_ui_text(raster, lx, py + 278, 11.5, th.muted_rgb, 240, true, &s_pad, lx, py + 274, px + pw - 14, py + 296)
+    pads := [4, 10, 18]
+    pad_lbls := ["Pad 4", "Pad 10", "Pad 18"]
+    for pi in 0:3 {
+        draw_pill_btn(raster, fonts, th, lx + pi * 70, py + 296, 64, 24, app.cfg.window_padding_x == pads[pi], pad_lbls[pi])
+    }
+    dims := [0, 18, 32]
+    dim_lbls := ["Dim 0", "Dim 18", "Dim 32"]
+    for di in 0:3 {
+        draw_pill_btn(raster, fonts, th, lx + 216 + di * 66, py + 296, 60, 24, app.cfg.pane_dim_inactive_pct == dims[di], dim_lbls[di])
+    }
+
+    // Section 6: Cursor Shape & Semantic Gutter / Statusbar Toggles (y + 330)
+    s_cur := pi18n.tr(app.locale, "lbl_cursor")
+    _ := fonts.draw_ui_text(raster, lx, py + 330, 11.5, th.muted_rgb, 240, true, &s_cur, lx, py + 326, px + pw - 14, py + 348)
+    c_lbls := ["Block", "Bar", "Line"]
+    for csi in 0:3 {
+        draw_pill_btn(raster, fonts, th, lx + csi * 68, py + 348, 62, 24, app.cfg.cursor_shape == csi, c_lbls[csi])
+    }
+    draw_pill_btn(raster, fonts, th, lx + 212, py + 348, 94, 24, app.cfg.show_semantic_gutter, "OSC133")
+    draw_pill_btn(raster, fonts, th, lx + 312, py + 348, 94, 24, app.cfg.show_statusbar, "Status")
+
+    // Bottom Save Bar (y + 388)
+    save_lbl := pcore.sel_s(app.prefs_saved_flash, pi18n.tr(app.locale, "saved_ok"), pi18n.tr(app.locale, "btn_save"))
+    draw_pill_btn(raster, fonts, th, lx, py + 388, pw - 28, 28, true, save_lbl)
+}
+
+pub fn handle_prefs_click(app $&PromptApp, mx int, my int) bool {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    if mx < px || mx >= px + pw || my < py || my >= py + ph {
+        app.prefs_open = false
+        app.needs_full_redraw = true
+        << true
+    }
+    // Close button
+    if mx >= px + pw - 34 && my <= py + 30 {
+        app.prefs_open = false
+        app.needs_full_redraw = true
+        << true
+    }
+    lx := px + 14
+    app.prefs_saved_flash = false
+
+    if my >= py + 58 && my <= py + 82 {
+        profs := ["default", "coding", "presentation", "ops"]
+        idx := (mx - lx) / 102
+        if idx >= 0 && idx < 4 {
+            _ := app.apply_profile(profs[idx])
+        }
+        << true
+    }
+    if my >= py + 110 && my <= py + 164 {
+        col := (mx - lx) / 136
+        row := (my - (py + 110)) / 28
+        ti := row * 3 + col
+        tnames := pcore.builtin_theme_names()
+        if col >= 0 && col < 3 && ti >= 0 && ti < tnames.len {
+            app.set_theme_by_name(tnames[ti])
+        }
+        << true
+    }
+    if my >= py + 192 && my <= py + 216 {
+        ci := (mx - lx) / 136
+        if ci >= 0 && ci < 3 {
+            app.cfg.chrome_style = ci
+            app.needs_full_redraw = true
+        }
+        << true
+    }
+    if my >= py + 244 && my <= py + 268 {
+        if mx >= lx && mx < lx + 64 {
+            app.adjust_font_size(-1)
+        } else if mx >= lx + 68 && mx < lx + 132 {
+            app.adjust_font_size(1)
+        } else if mx >= lx + 142 {
+            li := (mx - (lx + 142)) / 90
+            lhs := [100, 115, 130]
+            if li >= 0 && li < 3 {
+                app.cfg.line_height_pct = lhs[li]
+                app.needs_full_redraw = true
+            }
+        }
+        << true
+    }
+    if my >= py + 296 && my <= py + 320 {
+        if mx < lx + 210 {
+            pi := (mx - lx) / 70
+            pads := [4, 10, 18]
+            if pi >= 0 && pi < 3 {
+                app.cfg.window_padding_x = pads[pi]
+                app.cfg.window_padding_y = pcore.max_i(2, pads[pi] - 2)
+                app.needs_full_redraw = true
+            }
+        } else {
+            di := (mx - (lx + 216)) / 66
+            dims := [0, 18, 32]
+            if di >= 0 && di < 3 {
+                app.cfg.pane_dim_inactive_pct = dims[di]
+                app.needs_full_redraw = true
+            }
+        }
+        << true
+    }
+    if my >= py + 348 && my <= py + 372 {
+        if mx < lx + 206 {
+            csi := (mx - lx) / 68
+            if csi >= 0 && csi < 3 {
+                app.set_cursor_shape(csi)
+            }
+        } else if mx >= lx + 212 && mx < lx + 308 {
+            app.cfg.show_semantic_gutter = !app.cfg.show_semantic_gutter
+            app.needs_full_redraw = true
+        } else if mx >= lx + 312 && mx < lx + 408 {
+            app.cfg.show_statusbar = !app.cfg.show_statusbar
+            app.needs_full_redraw = true
+        }
+        << true
+    }
+    if my >= py + 388 && my <= py + 418 {
+        if plat.platform_save_config(&app.cfg) {
+            app.prefs_saved_flash = true
+            app.needs_full_redraw = true
+        }
+        << true
+    }
+    << true
+}

@@ -1,0 +1,347 @@
+@prompt/shell
+
+pcore #prompt/core
+plat #prompt/platform
+#os
+#strings
+
+pub struct ShellResult {
+    pub output string
+    pub exit_code int
+    pub should_exit bool
+}
+
+pub struct ShellEnv {
+    pub cwd string
+    pub last_exit int
+    pub cmd_seq int
+    pub var_keys []string
+    pub var_vals []string
+}
+
+pub fn shell_env_new(initial_cwd string) ShellEnv {
+    $cwd := initial_cwd
+    if cwd.len == 0 { cwd = plat.platform_initial_cwd() }
+    << ShellEnv{
+        cwd: cwd,
+        last_exit: 0,
+        cmd_seq: 0,
+        var_keys: ["SHELL", "TERM", "COLORTERM", "PROMPT_VERSION"],
+        var_vals: ["xush", "xterm-256color", "truecolor", pcore.PROMPT_VERSION]
+    }
+}
+
+pub fn (e &ShellEnv) get_var(key &string) string {
+    for i in 0:e.var_keys.len {
+        if e.var_keys[i] == *key { << e.var_vals[i] }
+    }
+    if plat.platform_is_hosted() {
+        << os.getenv(*key + "")
+    }
+    << ""
+}
+
+pub fn (e $&ShellEnv) set_var(key &string, val &string) {
+    if key.len == 0 { << }
+    for i in 0:e.var_keys.len {
+        if e.var_keys[i] == *key {
+            e.var_vals[i] = *val + ""
+            <<
+        }
+    }
+    if e.var_keys.len < 256 {
+        e.var_keys.push(*key + "")
+        e.var_vals.push(*val + "")
+    }
+}
+
+pub fn shell_builtin_names() []string {
+    << [
+        "help", "status", "ui", "pwd", "cd", "echo", "env", "export",
+        "cat", "clear", "palette", "box", "version", "uname", "true", "false", "exit"
+    ]
+}
+
+// Render semantic OSC 7 + OSC 133;A...OSC 133;B prompt string.
+pub fn (e &ShellEnv) format_prompt(semantic bool) string {
+    esc := pcore.esc()
+    bel := pcore.bel()
+    $out := ""
+    if semantic {
+        out = out + esc + "]7;file://localhost" + e.cwd + bel
+        out = out + esc + "]0;令台 Prompt — " + e.cwd + bel
+        out = out + esc + "]133;A" + bel
+    }
+    badge := pcore.sel_s(e.last_exit == 0, esc + "[1;38;2;16;185;129m●" + esc + "[0m", esc + "[1;38;2;244;63;94m✖" + esc + "[0m")
+    out = out + badge + " " + esc + "[1;38;2;225;29;72mxush" + esc + "[0m:" + esc + "[1;38;2;56;189;248m" + e.cwd + esc + "[0m " + esc + "[38;2;148;163;184m❯" + esc + "[0m "
+    if semantic {
+        out = out + esc + "]133;B" + bel
+    }
+    << out
+}
+
+pub fn (e &ShellEnv) welcome_banner() string {
+    esc := pcore.esc()
+    $b := esc + "[1;38;2;255;56;92m令台 Prompt" + esc + "[0m " + esc + "[38;2;148;163;184mv" + pcore.PROMPT_VERSION + " · DEC VT500 + SIMD + OSC 133 Semantic Terminal" + esc + "[0m\r\n"
+    b = b + esc + "[38;2;148;163;184m输入 " + esc + "[38;2;56;189;248mhelp" + esc + "[38;2;148;163;184m 查看命令，按 " + esc + "[38;2;56;189;248mCmd+," + esc + "[38;2;148;163;184m 或输入 " + esc + "[38;2;56;189;248mui" + esc + "[38;2;148;163;184m 定制主题/布局/字号/边距。" + esc + "[0m\r\n"
+    << b
+}
+
+fn split_shell_words(line &string) []string {
+    $words := []string{}
+    $cur := ""
+    $quote := 0
+    $i := 0
+    while i < line.len {
+        c := (*line)[i] & 255
+        if quote != 0 {
+            if c == quote { quote = 0 }
+            else { cur.push_byte(c) }
+        } else {
+            if c == 34 || c == 39 {
+                quote = c
+            } else if c == 32 || c == 9 {
+                if cur.len > 0 {
+                    words.push(cur)
+                    cur = ""
+                }
+            } else {
+                cur.push_byte(c)
+            }
+        }
+        i += 1
+    }
+    if cur.len > 0 { words.push(cur) }
+    << words
+}
+
+fn normalize_dir_path(cwd &string, target &string) string {
+    $raw := *target + ""
+    if !pcore.starts_with(&raw, "/") {
+        if *cwd == "/" { raw = "/" + raw }
+        else { raw = *cwd + "/" + raw }
+    }
+    $segs := []string{}
+    $start := 0
+    while start <= raw.len {
+        $end := start
+        while end < raw.len && (raw[end] & 255) != 47 {
+            end += 1
+        }
+        seg := raw[start:end]
+        if seg == ".." {
+            if segs.len > 0 { segs = segs[0 : segs.len - 1] }
+        } else if seg.len > 0 && seg != "." {
+            segs.push(seg)
+        }
+        start = end + 1
+    }
+    if segs.len == 0 { << "/" }
+    $out := ""
+    for i in 0:segs.len {
+        out = out + "/" + segs[i]
+    }
+    << out
+}
+
+pub fn (e $&ShellEnv) eval_line(raw_line &string, crlf bool) ShellResult {
+    nl := pcore.sel_s(crlf, "\r\n", "\n")
+    trimmed := strings.trim_space(raw_line)
+    if trimmed.len == 0 || pcore.starts_with(&trimmed, "#") {
+        << ShellResult{output: "", exit_code: e.last_exit, should_exit: false}
+    }
+    words := split_shell_words(&trimmed)
+    if words.len == 0 {
+        << ShellResult{output: "", exit_code: e.last_exit, should_exit: false}
+    }
+    e.cmd_seq += 1
+    esc := pcore.esc()
+    bel := pcore.bel()
+    cmd := words[0]
+    if cmd == "help" {
+        $o := esc + "[1mxush builtins (Phase 0/1):" + esc + "[0m" + nl
+        o = o + "  help, status, ui <theme|profile|cursor|bg|fg>, version, uname" + nl
+        o = o + "  pwd, cd <dir>, echo <args...>, env, export KEY=VAL, cat <file>" + nl
+        o = o + "  clear, palette, box, true, false, exit" + nl
+        e.last_exit = 0
+        << ShellResult{output: o, exit_code: 0, should_exit: false}
+    }
+    if cmd == "ui" {
+        if words.len < 2 || words[1] == "help" {
+            $o := esc + "[1mTerminal UI Customization (`ui` / `Cmd+,`):" + esc + "[0m" + nl
+            o = o + "  ui theme <obsidian-dark|paper-light|dracula|nord|solarized-dark|gruvbox-dark>" + nl
+            o = o + "  ui profile <default|coding|presentation|ops>" + nl
+            o = o + "  ui cursor <block|bar|underline>" + nl
+            o = o + "  ui bg <#RRGGBB|reset>   |   ui fg <#RRGGBB|reset>" + nl
+            e.last_exit = 0
+            << ShellResult{output: o, exit_code: 0, should_exit: false}
+        }
+        sub := pcore.to_lower_ascii(&words[1])
+        if (sub == "theme" || sub == "profile") && words.len >= 3 {
+            val := pcore.to_lower_ascii(&words[2])
+            tag := pcore.sel_s(sub == "theme", "theme:" + val, val + "")
+            e.last_exit = 0
+            << ShellResult{output: esc + "]1337;SetProfile=" + tag + bel + "Applied " + sub + " -> " + val + nl, exit_code: 0, should_exit: false}
+        }
+        if sub == "cursor" && words.len >= 3 {
+            cv := pcore.to_lower_ascii(&words[2])
+            $ps := "2"
+            if cv == "bar" || cv == "beam" { ps = "6" }
+            else if cv == "underline" { ps = "4" }
+            e.last_exit = 0
+            << ShellResult{output: esc + "[" + ps + " qCursor -> " + cv + nl, exit_code: 0, should_exit: false}
+        }
+        if (sub == "bg" || sub == "fg") && words.len >= 3 {
+            cv := words[2]
+            if pcore.to_lower_ascii(&cv) == "reset" {
+                rst := pcore.sel_s(sub == "bg", esc + "]111" + bel, esc + "]110" + bel)
+                e.last_exit = 0
+                << ShellResult{output: rst + "Reset dynamic " + sub + nl, exit_code: 0, should_exit: false}
+            }
+            osc_n := pcore.sel_s(sub == "bg", "11", "10")
+            e.last_exit = 0
+            << ShellResult{output: esc + "]" + osc_n + ";" + cv + bel + "Dynamic " + sub + " -> " + cv + nl, exit_code: 0, should_exit: false}
+        }
+        e.last_exit = 1
+        << ShellResult{output: "ui: invalid subcommand (try `ui help`)" + nl, exit_code: 1, should_exit: false}
+    }
+    if cmd == "version" {
+        o := "xush " + pcore.PROMPT_VERSION + " (" + pcore.PROMPT_BUNDLE_ID + ")" + nl
+        e.last_exit = 0
+        << ShellResult{output: o, exit_code: 0, should_exit: false}
+    }
+    if cmd == "uname" {
+        caps := plat.platform_caps()
+        o := "Prompt/" + caps.os_name + " gpu=" + caps.gpu_backend + " xu=0.21.3" + nl
+        e.last_exit = 0
+        << ShellResult{output: o, exit_code: 0, should_exit: false}
+    }
+    if cmd == "status" {
+        caps := plat.platform_caps()
+        $o := esc + "[1;38;2;16;185;129m[OK]" + esc + "[0m Prompt v" + pcore.PROMPT_VERSION + " (" + pcore.PROMPT_NAME_ZH + ")" + nl
+        o = o + "  platform : " + caps.os_name + " (gpu=" + caps.gpu_backend + ")" + nl
+        o = o + "  cwd      : " + e.cwd + nl
+        o = o + "  commands : " + str(e.cmd_seq) + nl
+        e.last_exit = 0
+        << ShellResult{output: o, exit_code: 0, should_exit: false}
+    }
+    if cmd == "pwd" {
+        e.last_exit = 0
+        << ShellResult{output: e.cwd + nl, exit_code: 0, should_exit: false}
+    }
+    if cmd == "cd" {
+        $target := "/"
+        if words.len >= 2 { target = words[1] }
+        else {
+            h := e.get_var(&"HOME")
+            if h.len > 0 { target = h }
+        }
+        e.cwd = normalize_dir_path(&e.cwd, &target)
+        e.last_exit = 0
+        << ShellResult{output: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "echo" {
+        $o := ""
+        for i in 1:words.len {
+            if i > 1 { o.push_byte(32) }
+            w := words[i]
+            if pcore.starts_with(&w, "$") && w.len > 1 {
+                vn := w[1:w.len]
+                if vn == "?" { o = o + str(e.last_exit) }
+                else { o = o + e.get_var(&vn) }
+            } else {
+                o = o + w
+            }
+        }
+        e.last_exit = 0
+        << ShellResult{output: o + nl, exit_code: 0, should_exit: false}
+    }
+    if cmd == "env" {
+        $o := ""
+        for i in 0:e.var_keys.len {
+            o = o + e.var_keys[i] + "=" + e.var_vals[i] + nl
+        }
+        e.last_exit = 0
+        << ShellResult{output: o, exit_code: 0, should_exit: false}
+    }
+    if cmd == "export" {
+        for i in 1:words.len {
+            kv := words[i]
+            eq := pcore.index_of_byte(&kv, 61, 0)
+            if eq > 0 {
+                k := kv[0:eq]
+                v := kv[eq + 1 : kv.len]
+                e.set_var(&k, &v)
+            }
+        }
+        e.last_exit = 0
+        << ShellResult{output: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "cat" {
+        if words.len < 2 {
+            e.last_exit = 1
+            << ShellResult{output: "cat: missing file operand" + nl, exit_code: 1, should_exit: false}
+        }
+        err_tag := "__PROMPT_READ_ERR_SENTINEL__"
+        fp := normalize_dir_path(&e.cwd, &words[1])
+        data := plat.try_read(fp, err_tag + "")
+        if data == err_tag {
+            rel_data := plat.try_read(words[1] + "", err_tag + "")
+            if rel_data == err_tag {
+                e.last_exit = 1
+                << ShellResult{output: "cat: " + words[1] + ": cannot read file" + nl, exit_code: 1, should_exit: false}
+            }
+            e.last_exit = 0
+            << ShellResult{output: rel_data + nl, exit_code: 0, should_exit: false}
+        }
+        e.last_exit = 0
+        << ShellResult{output: data + nl, exit_code: 0, should_exit: false}
+    }
+    if cmd == "clear" {
+        e.last_exit = 0
+        << ShellResult{output: esc + "[2J" + esc + "[H", exit_code: 0, should_exit: false}
+    }
+    if cmd == "palette" {
+        $o := esc + "[1mANSI 16 + 24-bit TrueColor & Curly Underline:" + esc + "[0m" + nl + "  "
+        for c in 0:16 {
+            o = o + esc + "[48;5;" + str(c) + "m  " + esc + "[0m"
+        }
+        o = o + nl + "  "
+        for step in 0:24 {
+            r := 225 - step * 6
+            g := 29 + step * 7
+            b := 72 + step * 7
+            o = o + esc + "[48;2;" + str(r) + ";" + str(g) + ";" + str(b) + "m " + esc + "[0m"
+        }
+        o = o + "  " + esc + "[4:3;58;2;255;56;92mCurly Underline (SGR 4:3)" + esc + "[0m" + nl
+        e.last_exit = 0
+        << ShellResult{output: o, exit_code: 0, should_exit: false}
+    }
+    if cmd == "box" {
+        $o := esc + "(0lqqqqqqqqqqqqqqqqqqqqqqqqqqqqk" + esc + "(B" + nl
+        o = o + esc + "(0x" + esc + "(B " + esc + "[1;38;2;56;189;248mDEC Special Graphics (VT100)" + esc + "[0m " + esc + "(0x" + esc + "(B" + nl
+        o = o + esc + "(0mqqqqqqqqqqqqqqqqqqqqqqqqqqqqj" + esc + "(B" + nl
+        e.last_exit = 0
+        << ShellResult{output: o, exit_code: 0, should_exit: false}
+    }
+    if cmd == "true" {
+        e.last_exit = 0
+        << ShellResult{output: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "false" {
+        e.last_exit = 1
+        << ShellResult{output: "", exit_code: 1, should_exit: false}
+    }
+    if cmd == "exit" {
+        $code := 0
+        if words.len >= 2 { code = pcore.parse_int_def(&words[1], 0) }
+        e.last_exit = code
+        << ShellResult{output: "logout" + nl, exit_code: code, should_exit: true}
+    }
+    e.last_exit = 127
+    << ShellResult{
+        output: esc + "[38;2;244;63;94mxush: command not found: " + cmd + esc + "[0m" + nl,
+        exit_code: 127,
+        should_exit: false
+    }
+}

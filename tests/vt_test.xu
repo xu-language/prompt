@@ -1,0 +1,253 @@
+@main
+
+pcore #prompt/core
+plat #prompt/platform
+pvt #prompt/vt
+prend #prompt/render
+papp #prompt/app
+#os
+#strings
+#time
+
+struct TestSuite {
+    passed int
+    failed int
+}
+
+fn (s $&TestSuite) check(cond bool, msg string) {
+    if cond {
+        s.passed += 1
+    } else {
+        s.failed += 1
+        println("  [FAIL] " + msg)
+    }
+}
+
+fn test_simd_and_chunk_invariance(s $&TestSuite) {
+    e := pcore.esc()
+    b := pcore.bel()
+    payload := e + "]0;ChunkTest" + b + e + "]7;file://localhost/Users/dev%20box" + b +
+               "Hello_SIMD_FastPath_1234567890_ABCDEF!\r\n" +
+               e + "[1;3;4:3;38;2;255;56;92;48;5;235;58:2::56:189:248m令台终端VT500" + e + "[0m " +
+               e + "(0lqqk" + e + "(B\r\n" +
+               e + "]133;A" + b + "$ " + e + "]133;B" + b + "echo ok" + e + "]133;C" + b + "\r\nok_line_1\r\n" + e + "]133;D;0" + b
+
+    $t_all := pvt.terminal_new(40, 10, 128, "/tmp", "write-only")
+    t_all.feed(&payload)
+
+    $t_byte := pvt.terminal_new(40, 10, 128, "/tmp", "write-only")
+    for i in 0:payload.len {
+        b := payload[i : i + 1]
+        t_byte.feed(&b)
+    }
+
+    s.check(t_all.simd_fast_bytes >= i64(32), "u8x16 SIMD fast-path processed ASCII run")
+    s.check(t_all.grid.dump_visible_text() == t_byte.grid.dump_visible_text(), "1-byte chunking matches bulk feed text")
+    s.check(t_all.grid.cur_row == t_byte.grid.cur_row && t_all.grid.cur_col == t_byte.grid.cur_col, "1-byte chunking matches cursor pos")
+    s.check(t_all.osc.window_title == "ChunkTest" && t_byte.osc.window_title == "ChunkTest", "OSC 0 window title across chunks")
+    s.check(t_all.osc.cwd == "/Users/dev box" && t_byte.osc.cwd == "/Users/dev box", "OSC 7 percent-decoded cwd across chunks")
+
+    // Verify SGR TrueColor + ANSI 256 + Curly colored underline + Wide CJK cell attributes
+    r1 := t_all.grid.screen_row(1)
+    c0 := r1.cells[0]
+    s.check(c0.cp == 0x4EE4, "CJK codepoint '令' decoded accurately")
+    s.check((c0.attrs & pvt.ATTR_WIDE) != 0 && (r1.cells[1].attrs & pvt.ATTR_WIDE_CONT) != 0, "CJK wide cell + continuation pair")
+    s.check((c0.attrs & pvt.ATTR_BOLD) != 0 && (c0.attrs & pvt.ATTR_ITALIC) != 0 && (c0.attrs & pvt.ATTR_CURLY_UL) != 0, "SGR bold + italic + 4:3 curly underline")
+    s.check(c0.fg == pvt.color_true(255, 56, 92), "SGR 38;2 TrueColor foreground")
+    s.check(c0.bg == pvt.color_ansi(235), "SGR 48;5 ANSI-256 background")
+    s.check(c0.ul_color == pvt.color_true(56, 189, 248), "SGR 58:2::R:G:B colon subparam underline color")
+
+    // Verify DEC Special Graphics box drawing ESC ( 0
+    s.check(r1.cells[14].cp == 0x250C && r1.cells[15].cp == 0x2500 && r1.cells[17].cp == 0x2510, "DEC Special Graphics box characters ┌──┐")
+}
+
+fn test_wide_overwrite_and_grapheme(s $&TestSuite) {
+    $t := pvt.terminal_new(10, 4, 64, "/tmp", "write-only")
+    // Place wide char at col 9 (right edge of 10-col grid) -> should pad col 9 and wrap to row 1 col 0
+    t.feed(&"123456789令")
+    r0 := t.grid.screen_row(0)
+    r1 := t.grid.screen_row(1)
+    s.check(r0.cells[9].cp == 32 && r0.wrapped, "wide char at col-1 pads margin and soft-wraps")
+    s.check(r1.cells[0].cp == 0x4EE4 && (r1.cells[1].attrs & pvt.ATTR_WIDE_CONT) != 0, "wide char lands cleanly on next row col 0..1")
+
+    e := pcore.esc()
+    // Overwrite right half (col 1) of wide char '令' with narrow 'X' -> left half (col 0) must blank cleanly
+    t.feed(&(e + "[2;2HX"))
+    r1_after := t.grid.screen_row(1)
+    s.check(r1_after.cells[0].cp == 32 && (r1_after.cells[0].attrs & pvt.ATTR_WIDE) == 0, "overwriting right half clears orphaned left wide half")
+    s.check(r1_after.cells[1].cp == 88 && (r1_after.cells[1].attrs & pvt.ATTR_WIDE_CONT) == 0, "narrow char written cleanly at col 1")
+
+    // UAX #29 Combining mark attaches to base cell without advancing cursor
+    $comb := "e"
+    pcore.append_utf8_cp($&comb, 0x0301) // e + combining acute accent
+    t.feed(&(e + "[3;1H" + comb + "Z"))
+    r2 := t.grid.screen_row(2)
+    s.check(r2.cells[0].cp == 101 && r2.cells[0].cluster_id > 0, "combining mark interned into base cell cluster_id")
+    s.check(r2.cells[1].cp == 90, "combining mark took 0 columns before 'Z'")
+}
+
+fn test_alt_screen_decstbm_and_ring(s $&TestSuite) {
+    e := pcore.esc()
+    $t := pvt.terminal_new(24, 6, 32, "/tmp", "write-only")
+    t.feed(&"PRIMARY_LINE_1\r\nPRIMARY_LINE_2")
+    prim_row := t.grid.cur_row
+    prim_col := t.grid.cur_col
+
+    // Enter ?1049h Alternate Screen, draw TUI content, then exit ?1049l
+    t.feed(&(e + "[?1049h" + e + "[1;1HALT_TUI_SCREEN"))
+    s.check(t.grid.using_alt, "entered ?1049h alternate screen")
+    s.check(pcore.index_of(&t.grid.dump_visible_text(), "ALT_TUI_SCREEN", 0) >= 0, "alt screen displays TUI text")
+    t.feed(&(e + "[?1049l"))
+    s.check(!t.grid.using_alt, "left ?1049l back to primary screen")
+    s.check(t.grid.cur_row == prim_row && t.grid.cur_col == prim_col, "restored saved primary cursor")
+    s.check(pcore.index_of(&t.grid.dump_visible_text(), "PRIMARY_LINE_1", 0) >= 0, "primary screen preserved intact")
+
+    // DECSTBM scroll region: pin row 1 header & row 6 footer, scroll rows 2..5
+    $t2 := pvt.terminal_new(20, 6, 32, "/tmp", "write-only")
+    t2.feed(&(e + "[1;1HHEADER" + e + "[6;1HFOOTER" + e + "[2;5r" + e + "[2;1HL1\r\nL2\r\nL3\r\nL4\r\nL5"))
+    s.check(t2.grid.row_to_string(t2.grid.screen_row(0), 0, 6) == "HEADER", "DECSTBM preserved top header outside region")
+    s.check(t2.grid.row_to_string(t2.grid.screen_row(5), 0, 6) == "FOOTER", "DECSTBM preserved bottom footer outside region")
+    s.check(t2.grid.row_to_string(t2.grid.screen_row(1), 0, 2) == "L2" && t2.grid.row_to_string(t2.grid.screen_row(4), 0, 2) == "L5", "DECSTBM scrolled inner rows L2..L5")
+
+    // O(1) ScrollbackRing wraparound past capacity (cap = 32)
+    $t3 := pvt.terminal_new(20, 4, 32, "/tmp", "write-only")
+    for i in 0:100 {
+        line := "ROW_" + str(i) + "\r\n"
+        t3.feed(&line)
+    }
+    s.check(t3.grid.scrollback.count == 32 && t3.grid.scrollback.total_pushed >= 96, "ScrollbackRing capped at 32 with O(1) wraparound")
+}
+
+fn test_reflow_osc_and_paste_security(s $&TestSuite) {
+    e := pcore.esc()
+    b := pcore.bel()
+    // Soft-wrap reflow on live resize
+    $t := pvt.terminal_new(10, 5, 64, "/tmp", "write-only")
+    t.feed(&"ABCDEFGHIJ1234567890xyz")
+    s.check(t.grid.screen_row(0).wrapped && t.grid.screen_row(1).wrapped, "23-char line soft-wrapped across 3 rows at width 10")
+    t.grid.resize(30, 5)
+    unwrapped := t.grid.row_to_string(t.grid.screen_row(0), 0, 23)
+    s.check(unwrapped == "ABCDEFGHIJ1234567890xyz" && !t.grid.screen_row(0).wrapped, "live resize(30,5) unwrapped soft-wrapped rows cleanly")
+
+    // OSC 8 Hyperlinks, OSC 10/11 Dynamic Colors & Query, OSC 52 Security Policy, OSC 133 Marks
+    t.feed(&("\r\n" + e + "]8;id=doc1;/docs/spec" + b + "SPEC_LINK" + e + "]8;;" + b))
+    link_cell := t.grid.screen_row(1).cells[0]
+    s.check(link_cell.link_id > 0 && t.osc.hyperlink_uri(link_cell.link_id) == "/docs/spec", "OSC 8 hyperlink interned on cell")
+
+    t.feed(&(e + "]11;#112233" + b + e + "]11;?" + b))
+    rep := t.take_replies()
+    s.check(t.osc.dynamic_bg == 0x112233 && pcore.index_of(&rep, "11;rgb:1111/2222/3333", 0) >= 0, "OSC 11 dynamic background set & queried")
+    t.feed(&(e + "]111" + b))
+    s.check(t.osc.dynamic_bg == -1, "OSC 111 reset dynamic background")
+
+    // OSC 52 write-only allows write, blocks '?' read exfiltration
+    t.feed(&(e + "]52;c;SGVsbG8=" + b + e + "]52;c;?" + b))
+    s.check(t.osc.clipboard_pending == "Hello" && t.osc.clipboard_read_blocked == 1, "OSC 52 write-only decoded write and blocked '?' read")
+
+    // OSC 133 Semantic Command Output Extraction
+    $t_sem := pvt.terminal_new(40, 8, 64, "/tmp", "write-only")
+    t_sem.osc.clock_ms = i64(1000)
+    t_sem.feed(&(e + "]133;A" + b + "xush> " + e + "]133;B" + b + "uname"))
+    t_sem.osc.clock_ms = i64(1012)
+    t_sem.feed(&(e + "]133;C" + b + "\r\nPrompt/macos\r\n"))
+    t_sem.osc.clock_ms = i64(1029)
+    t_sem.feed(&(e + "]133;D;0" + b + e + "]133;A" + b + "xush> " + e + "]133;B" + b))
+    s.check(t_sem.osc.marks.len == 2 && t_sem.osc.marks[0].finished, "OSC 133 recorded finished mark + next prompt mark")
+    s.check(t_sem.osc.marks[0].cmd_text == "uname", "OSC 133 captured command text 'uname'")
+    s.check(t_sem.osc.marks[0].duration_ms == 17, "OSC 133 computed command duration 17ms")
+    s.check(t_sem.extract_last_command_output() == "Prompt/macos", "extract_last_command_output returned exact command output")
+
+    // Bracketed Paste (?2004h) + Escape Injection Sanitization
+    t_sem.feed(&(e + "[?2004h"))
+    evil_paste := "safe_text" + e + "[201~\rrm -rf /" + b
+    pasted := t_sem.encode_paste(&evil_paste, true)
+    s.check(pcore.starts_with(&pasted, e + "[200~") && pcore.ends_with(&pasted, e + "[201~"), "bracketed paste wrapped payload")
+    inner_p := pasted[6 : pasted.len - 6]
+    s.check(pcore.index_of_byte(&inner_p, 27, 0) < 0 && pcore.index_of_byte(&inner_p, 7, 0) < 0, "paste sanitizer stripped premature 201~ breakout & BEL")
+}
+
+fn test_ui_customization_and_workspace(s $&TestSuite) {
+    // 6 Built-in Themes + Custom Hex Overrides + Config XUN Round-Trip
+    names := pcore.builtin_theme_names()
+    s.check(names.len == 6, "6 curated built-in color themes available")
+    raw_cfg := "theme = \"dracula\"\nchrome_style = \"compact\"\nfont_size = 16\nline_height_pct = 125\nwindow_padding_x = 14\npane_dim_inactive_pct = 24\ncursor_shape = \"bar\"\ncustom_accent = \"#38BDF8\"\n\n[profile.demo]\ntheme = \"nord\"\nchrome_style = \"zen\"\nfont_size = 18\n"
+    $parsed := pcore.parse_config_xun(&raw_cfg)
+    s.check(parsed.theme_name == "dracula" && parsed.chrome_style == pcore.CHROME_COMPACT && parsed.font_size == 16, "parsed theme, compact chrome, font_size")
+    s.check(parsed.line_height_pct == 125 && parsed.window_padding_x == 14 && parsed.cursor_shape == pcore.CURSOR_BAR, "parsed line_height, padding, bar cursor")
+    eff_th := pcore.resolve_effective_theme(&parsed)
+    s.check(eff_th.accent_rgb == 0x38BDF8 && eff_th.canvas_bg == 0x282A36, "custom_accent hex override merged onto Dracula preset")
+
+    serialized := pcore.serialize_config_xun(&parsed)
+    reparsed := pcore.parse_config_xun(&serialized)
+    s.check(reparsed.theme_name == "dracula" && reparsed.chrome_style == pcore.CHROME_COMPACT && reparsed.custom_accent == 0x38BDF8, "config.xun serialize -> parse round-trip")
+    s.check(pcore.apply_profile_to_config($&parsed, &"demo") && parsed.theme_name == "nord" && parsed.chrome_style == pcore.CHROME_ZEN && parsed.font_size == 18, "named [profile.demo] switched theme, zen chrome & font size")
+
+    // Live Workspace Split-Panes, `ui theme` OSC 1337 command, Preferences Drawer & PNG Export
+    $fonts := prend.font_context_new(14, false)
+    $app := papp.app_new(960, 600, pcore.config_default(), "/tmp")
+    $raster := plat.sw_raster_new(960, 600)
+    _ := app.split_active_pane(true)
+    _ := app.split_active_pane(false)
+    s.check(app.panes.len == 3, "binary-tree vertical + horizontal split created 3 live panes")
+
+    pi := app.active_pane_index()
+    _ := app.panes[pi].run_command_line("ui theme nord")
+    app.render($&raster, $&fonts)
+    s.check(app.cfg.theme_name == "nord" && app.theme.canvas_bg == 0x2E3440, "`ui theme nord` switched live app theme via OSC 1337")
+
+    // Open Preferences Drawer and render
+    app.prefs_open = true
+    app.render($&raster, $&fonts)
+    if plat.platform_is_hosted() {
+        png_bytes := plat.host_desktop_encode_png_bytes($&raster)
+        s.check(png_bytes.len > 2000 && (png_bytes[0] & 255) == 137 && png_bytes[1:4] == "PNG", "headless SwRaster encoded valid PNG screenshot")
+    }
+}
+
+fn run_throughput_benchmark(iters int) {
+    e := pcore.esc()
+    line := "2026-12-28T14:20:00Z [INFO] worker=07 req_id=9f81c2a4 latency_us=142 status=200 path=/api/v1/stream/events msg=\"SIMD fast-path terminal throughput benchmark line\"\r\n"
+    colored := e + "[1;38;2;56;189;248m[TRACE]" + e + "[0m module=vt500 state=ground cols=120 " + e + "[32mPASS" + e + "[0m\r\n"
+    $chunk := ""
+    for _ in 0:64 {
+        chunk = chunk + line + line + colored
+    }
+    $term := pvt.terminal_new(120, 40, 2000, "/tmp", "write-only")
+    t0 := time.now()
+    for _ in 0:iters {
+        term.feed(&chunk)
+    }
+    $dt_ns := time.now() - t0
+    if dt_ns < 1 { dt_ns = 1 }
+    total_bytes := chunk.len * iters
+    $denom_ns := i64(dt_ns) * i64(1048576)
+    if denom_ns < i64(1) { denom_ns = i64(1) }
+    mib_x10 := int((i64(total_bytes) * i64(10000000000)) / denom_ns)
+    $bp := term.bytes_processed
+    if bp < i64(1) { bp = i64(1) }
+    simd_pct := int((term.simd_fast_bytes * i64(100)) / bp)
+    println("[BENCH] VT500 + u8x16 SIMD Parser: " + str(total_bytes / 1024) + " KiB in " + str(dt_ns / 1000000) + " ms -> " + str(mib_x10 / 10) + "." + str(mib_x10 % 10) + " MiB/s (SIMD ground fast-path=" + str(simd_pct) + "%)")
+}
+
+fn main() {
+    args := os.args()
+    $bench_only := false
+    for i in 1:args.len {
+        if args[i] == "--bench" { bench_only = true }
+    }
+    $suite := TestSuite{passed: 0, failed: 0}
+    if !bench_only {
+        test_simd_and_chunk_invariance($&suite)
+        test_wide_overwrite_and_grapheme($&suite)
+        test_alt_screen_decstbm_and_ring($&suite)
+        test_reflow_osc_and_paste_security($&suite)
+        test_ui_customization_and_workspace($&suite)
+    }
+    run_throughput_benchmark(pcore.sel_i(bench_only, 120, 24))
+    if !bench_only {
+        println("PASS: vt_test.xu completed (" + str(suite.passed) + " passed, " + str(suite.failed) + " failed)")
+        if suite.failed > 0 {
+            <<< 1
+        }
+    }
+}

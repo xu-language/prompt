@@ -1,0 +1,145 @@
+@prompt/platform
+
+pcore #prompt/core
+#os
+#strings
+
+pub fn try_read(path string, fallback string) string {
+    if xu_target_os() == PLAT_XUOS {
+        $tkind := -1
+        if path == "/proc/stat" { tkind = 0 }
+        else if path == "/proc/files" { tkind = 1 }
+        else if path == "/proc/app_out" { tkind = 2 }
+        if tkind >= 0 {
+            raw := sys_native_telemetry(tkind)
+            if raw.len > 0 { << raw }
+            << fallback
+        }
+    }
+    << os.read(path) >>> (err) {
+        _ := err
+        << fallback
+    }
+}
+
+pub fn atomic_write_file(path string, data string) bool {
+    if path.len == 0 { << false }
+    if xu_target_os() == PLAT_XUOS {
+        _ := os.write(path + "", data + "") >>> (err) {
+            _ := err
+            << false
+        }
+        << true
+    }
+    tmp := path + ".tmp"
+    _ := os.write(tmp + "", data + "") >>> (err) {
+        _ := err
+        << false
+    }
+    _ := os.rename(tmp + "", path + "") >>> (err) {
+        _ := err
+        _ := os.remove(tmp + "") >>> (e2) {
+            _ := e2
+            << false
+        }
+        _ := os.write(path + "", data + "") >>> (e3) {
+            _ := e3
+            << false
+        }
+        << true
+    }
+    << true
+}
+
+pub fn platform_data_dir() string {
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS { << "/tmp" }
+    ov := strings.trim_space(&os.getenv("PROMPT_CONFIG_DIR"))
+    if ov.len > 0 { << ov }
+    home := os.getenv("HOME")
+    if os_id == PLAT_MACOS {
+        if home.len > 0 { << home + "/Library/Application Support/Prompt" }
+        << "/tmp/prompt"
+    }
+    if os_id == PLAT_LINUX {
+        xdg := os.getenv("XDG_CONFIG_HOME")
+        if xdg.len > 0 { << xdg + "/prompt" }
+        if home.len > 0 { << home + "/.config/prompt" }
+        << "/tmp/prompt"
+    }
+    if os_id == PLAT_WINDOWS {
+        appd := os.getenv("APPDATA")
+        if appd.len > 0 { << appd + "\\Prompt" }
+        if home.len > 0 { << home + "\\.prompt" }
+        << "Prompt"
+    }
+    << "/tmp/prompt"
+}
+
+pub fn platform_ensure_dir(dir string) bool {
+    if xu_target_os() == PLAT_XUOS || dir.len == 0 { << true }
+    _ := os.mkdir_all(dir + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn platform_load_config() pcore.PromptConfig {
+    dir := platform_data_dir()
+    name := "config.xun"
+    user_path := plat_join_path(&dir, &name)
+    user_raw := try_read(user_path, "")
+    if user_raw.len > 0 {
+        << pcore.parse_config_xun(&user_raw)
+    }
+    local_raw := try_read("config.xun", "")
+    if local_raw.len > 0 {
+        << pcore.parse_config_xun(&local_raw)
+    }
+    << pcore.config_default()
+}
+
+pub fn platform_save_config(cfg &pcore.PromptConfig) bool {
+    text := pcore.serialize_config_xun(cfg)
+    if xu_target_os() == PLAT_XUOS {
+        << atomic_write_file("/tmp/config.xun", text)
+    }
+    dir := platform_data_dir()
+    if platform_ensure_dir(dir + "") {
+        name := "config.xun"
+        user_path := plat_join_path(&dir, &name)
+        if atomic_write_file(user_path, text) {
+            << true
+        }
+    }
+    << atomic_write_file("config.xun", text)
+}
+
+pub fn platform_initial_cwd() string {
+    if xu_target_os() == PLAT_XUOS { << "/tmp" }
+    pwd := os.getenv("PWD")
+    if pwd.len > 0 { << pwd }
+    home := os.getenv("HOME")
+    if home.len > 0 { << home }
+    << "/tmp"
+}
+
+pub fn platform_host_locale_get() string {
+    if xu_target_os() == PLAT_XUOS { << "zh-CN" }
+    ov := os.getenv("PROMPT_LOCALE")
+    if ov.len > 0 { << ov }
+    lang := os.getenv("LANG")
+    if pcore.starts_with(&lang, "zh") { << "zh-CN" }
+    if pcore.starts_with(&lang, "ja") { << "ja-JP" }
+    << "zh-CN"
+}
+
+pub fn platform_host_locale_set(loc &string) bool {
+    if xu_target_os() == PLAT_XUOS { << false }
+    _ := os.setenv("PROMPT_LOCALE", *loc + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}

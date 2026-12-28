@@ -1,0 +1,274 @@
+@prompt/vt
+
+pcore #prompt/core
+
+// Live resize with soft-wrap reflow across ScrollbackRing + Primary Screen,
+// plus viewport range extraction, visible screen dump, and scrollback search.
+
+pub fn (g $&ScreenGrid) resize(new_cols int, new_rows int) {
+    nc := pcore.clamp_i(new_cols, 4, 512)
+    nr := pcore.clamp_i(new_rows, 2, 256)
+    if nc == g.cols && nr == g.rows { << }
+
+    $new_alt := []TermRow{}
+    new_alt.reserve(nr)
+    blank_pen := cell_blank()
+    for r in 0:nr {
+        $ar := row_new(nc, &blank_pen)
+        if r < g.alt.len {
+            lim := pcore.min_i(nc, g.alt[r].cells.len)
+            for c in 0:lim { ar.cells[c] = g.alt[r].cells[c] }
+            if nc < g.alt[r].cells.len && nc > 0 && (ar.cells[nc - 1].attrs & ATTR_WIDE) != 0 {
+                ar.cells[nc - 1] = cell_blank()
+            }
+        }
+        new_alt.push(ar)
+    }
+    g.alt = new_alt
+
+    $src_rows := []TermRow{}
+    sb_cnt := g.scrollback.count
+    for i in 0:sb_cnt {
+        pidx := g.scrollback.physical_index(i)
+        if pidx >= 0 { src_rows.push(row_clone(&g.scrollback.slots[pidx])) }
+    }
+    $last_prim := g.cur_row
+    for r in (g.cur_row + 1):g.primary.len {
+        if row_trimmed_len(&g.primary[r]) > 0 || g.primary[r].mark_kind != MARK_NONE {
+            last_prim = r
+        }
+    }
+    for r in 0:(last_prim + 1) {
+        src_rows.push(row_clone(&g.primary[r]))
+    }
+    orig_cur_src_row := sb_cnt + g.cur_row
+    orig_cur_col := g.cur_col
+
+    $dst_rows := []TermRow{}
+    $new_cur_dst_row := 0
+    $new_cur_col := 0
+    $si := 0
+    while si < src_rows.len {
+        $span_end := si
+        while span_end + 1 < src_rows.len && src_rows[span_end].wrapped {
+            span_end += 1
+        }
+        $log_cells := []Cell{}
+        $cur_log_idx := -1
+        for sr in si:(span_end + 1) {
+            tlen := pcore.sel_i(sr < span_end, src_rows[sr].cells.len, row_trimmed_len(&src_rows[sr]))
+            $eff_len := tlen
+            if sr == orig_cur_src_row && orig_cur_col + 1 > eff_len {
+                eff_len = pcore.min_i(src_rows[sr].cells.len, orig_cur_col + 1)
+            }
+            for c in 0:eff_len {
+                if sr == orig_cur_src_row && c == orig_cur_col {
+                    cur_log_idx = log_cells.len
+                }
+                cell := src_rows[sr].cells[c]
+                if (cell.attrs & ATTR_WIDE_CONT) == 0 {
+                    log_cells.push(cell)
+                }
+            }
+            if sr == orig_cur_src_row && cur_log_idx < 0 {
+                cur_log_idx = log_cells.len
+            }
+        }
+        if log_cells.len == 0 {
+            $empty_r := row_new(nc, &blank_pen)
+            empty_r.mark_kind = src_rows[si].mark_kind
+            empty_r.mark_exit = src_rows[si].mark_exit
+            empty_r.mark_dur_ms = src_rows[si].mark_dur_ms
+            dst_rows.push(empty_r)
+            if cur_log_idx >= 0 {
+                new_cur_dst_row = dst_rows.len - 1
+                new_cur_col = 0
+            }
+        } else {
+            $cur_out := row_new(nc, &blank_pen)
+            cur_out.mark_kind = src_rows[si].mark_kind
+            cur_out.mark_exit = src_rows[si].mark_exit
+            cur_out.mark_dur_ms = src_rows[si].mark_dur_ms
+            $dc := 0
+            for li in 0:log_cells.len {
+                lc := log_cells[li]
+                is_w := (lc.attrs & ATTR_WIDE) != 0
+                need_w := pcore.sel_i(is_w, 2, 1)
+                if dc + need_w > nc {
+                    cur_out.wrapped = true
+                    dst_rows.push(row_clone(&cur_out))
+                    cur_out = row_new(nc, &blank_pen)
+                    dc = 0
+                }
+                if li == cur_log_idx {
+                    new_cur_dst_row = dst_rows.len
+                    new_cur_col = dc
+                }
+                if is_w && nc >= 2 {
+                    cur_out.cells[dc] = lc
+                    $cont := cell_wide_cont(&lc)
+                    cur_out.cells[dc + 1] = cont
+                    dc += 2
+                } else {
+                    $narrow := lc
+                    narrow.attrs = pcore.bit_clear(narrow.attrs, ATTR_WIDE)
+                    cur_out.cells[dc] = narrow
+                    dc += 1
+                }
+            }
+            dst_rows.push(cur_out)
+            if cur_log_idx >= log_cells.len {
+                new_cur_dst_row = dst_rows.len - 1
+                new_cur_col = pcore.clamp_i(dc, 0, nc - 1)
+            }
+        }
+        si = span_end + 1
+    }
+
+    $new_sb := ring_new(g.scrollback.cap)
+    $new_prim := []TermRow{}
+    new_prim.reserve(nr)
+    if dst_rows.len <= nr {
+        for i in 0:dst_rows.len { new_prim.push(row_clone(&dst_rows[i])) }
+        while new_prim.len < nr { new_prim.push(row_new(nc, &blank_pen)) }
+        if !g.using_alt {
+            g.cur_row = pcore.clamp_i(new_cur_dst_row, 0, nr - 1)
+            g.cur_col = pcore.clamp_i(new_cur_col, 0, nc - 1)
+        }
+    } else {
+        split := dst_rows.len - nr
+        for i in 0:split { new_sb.push_row(row_clone(&dst_rows[i])) }
+        for i in split:dst_rows.len { new_prim.push(row_clone(&dst_rows[i])) }
+        if !g.using_alt {
+            g.cur_row = pcore.clamp_i(new_cur_dst_row - split, 0, nr - 1)
+            g.cur_col = pcore.clamp_i(new_cur_col, 0, nc - 1)
+        }
+    }
+    if g.using_alt {
+        g.cur_row = pcore.clamp_i(g.cur_row, 0, nr - 1)
+        g.cur_col = pcore.clamp_i(g.cur_col, 0, nc - 1)
+    }
+    g.cols = nc
+    g.rows = nr
+    g.primary = new_prim
+    g.scrollback = new_sb
+    g.scroll_top = 0
+    g.scroll_bottom = nr - 1
+    g.pending_wrap = false
+    g.tabs = build_tabs(nc)
+    g.view_offset = pcore.clamp_i(g.view_offset, 0, g.scrollback.count)
+    g.mark_all_dirty()
+}
+
+pub fn (g &ScreenGrid) row_by_abs(abs_row int, out_row $&TermRow) bool {
+    if g.using_alt {
+        if abs_row < 0 || abs_row >= g.alt.len { << false }
+        row_copy_into(out_row, &g.alt[abs_row])
+        << true
+    }
+    base := g.scrollback.total_pushed
+    if abs_row >= base && abs_row < base + g.primary.len {
+        idx := abs_row - base
+        row_copy_into(out_row, &g.primary[idx])
+        << true
+    }
+    oldest := base - g.scrollback.count
+    if abs_row >= oldest && abs_row < base {
+        pidx := g.scrollback.physical_index(abs_row - oldest)
+        if pidx >= 0 {
+            row_copy_into(out_row, &g.scrollback.slots[pidx])
+            << true
+        }
+    }
+    << false
+}
+
+pub fn (g &ScreenGrid) viewport_abs_start() int {
+    if g.using_alt { << 0 }
+    eff := pcore.clamp_i(g.view_offset, 0, g.scrollback.count)
+    << g.scrollback.total_pushed - eff
+}
+
+pub fn (g &ScreenGrid) row_to_string(row &TermRow, c0 int, c1 int) string {
+    $out := ""
+    start := pcore.clamp_i(c0, 0, row.cells.len)
+    end := pcore.clamp_i(c1, start, row.cells.len)
+    for c in start:end {
+        cell := row.cells[c]
+        if (cell.attrs & ATTR_WIDE_CONT) != 0 { -> }
+        pcore.append_utf8_cp($&out, pcore.sel_i(cell.cp > 0, cell.cp, 32))
+        if cell.cluster_id > 0 && cell.cluster_id < g.graphemes.len {
+            out = out + g.graphemes[cell.cluster_id]
+        }
+    }
+    << out
+}
+
+pub fn (g &ScreenGrid) extract_text_range(r0_abs int, c0 int, r1_abs int, c1 int) string {
+    $sa := r0_abs
+    $sc := c0
+    $ea := r1_abs
+    $ec := c1
+    if sa > ea || (sa == ea && sc > ec) {
+        sa = r1_abs
+        sc = c1
+        ea = r0_abs
+        ec = c0
+    }
+    $out := ""
+    $r := sa
+    while r <= ea {
+        $row := TermRow{cells: []Cell{}, dirty: false, wrapped: false, mark_kind: 0, mark_exit: 0, mark_dur_ms: 0}
+        if g.row_by_abs(r, $&row) {
+            tlen := row_trimmed_len(&row)
+            cs := pcore.sel_i(r == sa, sc, 0)
+            ce := pcore.sel_i(r == ea, pcore.min_i(ec + 1, tlen), tlen)
+            if ce > cs {
+                out = out + g.row_to_string(&row, cs, ce)
+            }
+            if r < ea && !row.wrapped {
+                out.push_byte(10)
+            }
+        }
+        r += 1
+    }
+    << out
+}
+
+pub fn (g &ScreenGrid) dump_visible_text() string {
+    $out := ""
+    base := g.viewport_abs_start()
+    for r in 0:g.rows {
+        $row := TermRow{cells: []Cell{}, dirty: false, wrapped: false, mark_kind: 0, mark_exit: 0, mark_dur_ms: 0}
+        if g.row_by_abs(base + r, $&row) {
+            tlen := row_trimmed_len(&row)
+            out = out + g.row_to_string(&row, 0, tlen)
+        }
+        if r + 1 < g.rows { out.push_byte(10) }
+    }
+    << out
+}
+
+pub fn (g &ScreenGrid) search_rows(query &string) []int {
+    $hits := []int{}
+    if query.len == 0 { << hits }
+    qlow := pcore.to_lower_ascii(query)
+    oldest := g.oldest_abs_row()
+    newest := pcore.sel_i(g.using_alt, g.rows - 1, g.scrollback.total_pushed + g.rows - 1)
+    $r := oldest
+    while r <= newest {
+        $row := TermRow{cells: []Cell{}, dirty: false, wrapped: false, mark_kind: 0, mark_exit: 0, mark_dur_ms: 0}
+        if g.row_by_abs(r, $&row) {
+            tlen := row_trimmed_len(&row)
+            if tlen > 0 {
+                row_s := g.row_to_string(&row, 0, tlen)
+                txt := pcore.to_lower_ascii(&row_s)
+                if pcore.index_of(&txt, qlow + "", 0) >= 0 {
+                    hits.push(r)
+                }
+            }
+        }
+        r += 1
+    }
+    << hits
+}

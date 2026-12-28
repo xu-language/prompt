@@ -1,0 +1,92 @@
+@prompt/pty
+
+pcore #prompt/core
+
+pub const PTY_BACKEND_INPROC = 0
+pub const PTY_BACKEND_POSIX = 1
+pub const PTY_BACKEND_CONPTY = 2
+pub const PTY_BACKEND_XUOS_CHAN = 3
+
+pub struct WinSize {
+    pub cols int
+    pub rows int
+    pub pixel_w int
+    pub pixel_h int
+}
+
+// Capability-tracked PTY session lease & bidirectional byte ring transport.
+// Phase 0/1 uses deterministic in-process byte transport; Phase 2 attaches OS openpty/ConPTY/XuChannel handles.
+pub struct PtySession {
+    pub lease_id int
+    pub backend int
+    pub open bool
+    pub winsize WinSize
+    pub resize_epoch int
+    pub master_to_slave string
+    pub slave_to_master string
+    pub bytes_tx i64
+    pub bytes_rx i64
+}
+
+pub fn pty_open_inproc(lease_id int, cols int, rows int, pw int, ph int) PtySession {
+    << PtySession{
+        lease_id: lease_id,
+        backend: PTY_BACKEND_INPROC,
+        open: true,
+        winsize: WinSize{
+            cols: pcore.clamp_i(cols, 4, 512),
+            rows: pcore.clamp_i(rows, 2, 256),
+            pixel_w: pcore.max_i(0, pw),
+            pixel_h: pcore.max_i(0, ph)
+        },
+        resize_epoch: 1,
+        master_to_slave: "",
+        slave_to_master: "",
+        bytes_tx: i64(0),
+        bytes_rx: i64(0)
+    }
+}
+
+pub fn (p $&PtySession) resize(cols int, rows int, pw int, ph int) {
+    if !p.open { << }
+    nc := pcore.clamp_i(cols, 4, 512)
+    nr := pcore.clamp_i(rows, 2, 256)
+    if nc != p.winsize.cols || nr != p.winsize.rows || pw != p.winsize.pixel_w || ph != p.winsize.pixel_h {
+        p.winsize = WinSize{cols: nc, rows: nr, pixel_w: pcore.max_i(0, pw), pixel_h: pcore.max_i(0, ph)}
+        p.resize_epoch += 1
+    }
+}
+
+pub fn (p $&PtySession) write_master(data &string) int {
+    if !p.open || data.len == 0 { << 0 }
+    p.master_to_slave = p.master_to_slave + *data
+    p.bytes_tx += i64(data.len)
+    << data.len
+}
+
+pub fn (p $&PtySession) take_slave_input() string {
+    if p.master_to_slave.len == 0 { << "" }
+    out := p.master_to_slave
+    p.master_to_slave = ""
+    << out
+}
+
+pub fn (p $&PtySession) write_slave(data &string) int {
+    if !p.open || data.len == 0 { << 0 }
+    p.slave_to_master = p.slave_to_master + *data
+    p.bytes_rx += i64(data.len)
+    << data.len
+}
+
+pub fn (p $&PtySession) take_master_output() string {
+    if p.slave_to_master.len == 0 { << "" }
+    out := p.slave_to_master
+    p.slave_to_master = ""
+    << out
+}
+
+pub fn (p $&PtySession) close() {
+    p.open = false
+    p.master_to_slave = ""
+    p.slave_to_master = ""
+}

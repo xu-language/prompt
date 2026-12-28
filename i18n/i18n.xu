@@ -1,0 +1,93 @@
+@prompt/i18n
+
+pcore #prompt/core
+
+pub const LOCALE_EN = 0
+pub const LOCALE_ZH = 1
+pub const LOCALE_JA = 2
+
+pub fn parse_locale_tag(tag &string) int {
+    low := pcore.to_lower_ascii(tag)
+    if pcore.starts_with(&low, "zh") { << LOCALE_ZH }
+    if pcore.starts_with(&low, "ja") { << LOCALE_JA }
+    << LOCALE_EN
+}
+
+pub fn locale_tag(loc int) string {
+    if loc == LOCALE_ZH { << "zh-CN" }
+    if loc == LOCALE_JA { << "ja-JP" }
+    << "en-US"
+}
+
+pub fn tr(loc int, key string) string {
+    if key == "app_title" {
+        if loc == LOCALE_ZH { << "令台 Prompt" }
+        << "Prompt"
+    }
+    if key == "prefs_title" {
+        if loc == LOCALE_ZH { << "外观与界面定制 (Cmd+,)" }
+        if loc == LOCALE_JA { << "外観とUI設定 (Cmd+,)" }
+        << "Appearance & UI Customization (Cmd+,)"
+    }
+    if key == "lbl_theme" {
+        if loc == LOCALE_ZH { << "配色主题" }
+        if loc == LOCALE_JA { << "テーマ" }
+        << "Color Scheme"
+    }
+    if key == "lbl_chrome" {
+        if loc == LOCALE_ZH { << "窗口布局" }
+        if loc == LOCALE_JA { << "ウィンドウ構成" }
+        << "Window Chrome"
+    }
+    if key == "lbl_font" {
+        if loc == LOCALE_ZH { << "字号与行高" }
+        if loc == LOCALE_JA { << "フォントと行間" }
+        << "Font & Line Height"
+    }
+    if key == "lbl_padding" {
+        if loc == LOCALE_ZH { << "内边距与变暗" }
+        if loc == LOCALE_JA { << "余白と非アクティブ減光" }
+        << "Padding & Pane Dim"
+    }
+    if key == "lbl_cursor" {
+        if loc == LOCALE_ZH { << "光标与栏位" }
+        if loc == LOCALE_JA { << "カーソルとバー" }
+        << "Cursor & Bars"
+    }
+    if key == "lbl_profile" {
+        if loc == LOCALE_ZH { << "场景预设" }
+        if loc == LOCALE_JA { << "プロファイル" }
+        << "Scene Profiles"
+    }
+    if key == "btn_save" {
+        if loc == LOCALE_ZH { << "保存至 config.xun" }
+        if loc == LOCALE_JA { << "設定を保存" }
+        << "Save config.xun"
+    }
+    if key == "saved_ok" {
+        if loc == LOCALE_ZH { << "已保存" }
+        if loc == LOCALE_JA { << "保存済み" }
+        << "Saved"
+    }
+    if key == "search_hint" {
+        if loc == LOCALE_ZH { << "搜索回滚与屏幕输出..." }
+        if loc == LOCALE_JA { << "出力を検索..." }
+        << "Search terminal scrollback..."
+    }
+    if key == "alt_screen" {
+        if loc == LOCALE_ZH { << "备屏 TUI" }
+        if loc == LOCALE_JA { << "代替画面" }
+        << "ALT SCREEN"
+    }
+    if key == "primary_screen" {
+        if loc == LOCALE_ZH { << "主屏" }
+        if loc == LOCALE_JA { << "標準画面" }
+        << "PRIMARY"
+    }
+    if key == "marks_label" {
+        if loc == LOCALE_ZH { << "语义标记" }
+        if loc == LOCALE_JA { << "マーク" }
+        << "MARKS"
+    }
+    << key
+}

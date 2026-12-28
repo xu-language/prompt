@@ -1,0 +1,465 @@
+@prompt/vt
+
+pcore #prompt/core
+#encoding/base64
+#strings
+
+pub struct CommandMark {
+    pub abs_row int
+    pub prompt_col int
+    pub input_col int
+    pub exec_abs_row int
+    pub end_abs_row int
+    pub cmd_text string
+    pub exit_code int
+    pub finished bool
+    pub start_ms i64
+    pub duration_ms int
+}
+
+pub struct OscNotification {
+    pub title string
+    pub body string
+}
+
+pub struct OscState {
+    pub window_title string
+    pub icon_title string
+    pub cwd string
+    pub active_link_id int
+    pub link_uris []string
+    pub link_ids []string
+    pub osc52_mode string
+    pub clipboard_pending string
+    pub clipboard_dirty bool
+    pub clipboard_read_blocked int
+    pub marks []CommandMark
+    pub active_mark_idx int
+    pub clock_ms i64
+    pub notifications []OscNotification
+    pub user_var_keys []string
+    pub user_var_vals []string
+    pub dynamic_fg int
+    pub dynamic_bg int
+    pub dynamic_cursor int
+    pub requested_profile string
+}
+
+pub fn osc_state_new(initial_cwd string, osc52_mode string) OscState {
+    << OscState{
+        window_title: "Prompt",
+        icon_title: "Prompt",
+        cwd: initial_cwd,
+        active_link_id: 0,
+        link_uris: [""],
+        link_ids: [""],
+        osc52_mode: osc52_mode,
+        clipboard_pending: "",
+        clipboard_dirty: false,
+        clipboard_read_blocked: 0,
+        marks: []CommandMark{},
+        active_mark_idx: -1,
+        clock_ms: i64(0),
+        notifications: []OscNotification{},
+        user_var_keys: []string{},
+        user_var_vals: []string{},
+        dynamic_fg: -1,
+        dynamic_bg: -1,
+        dynamic_cursor: -1,
+        requested_profile: ""
+    }
+}
+
+fn osc_sanitize_text(raw &string, max_len int) string {
+    $out := ""
+    lim := pcore.min_i(raw.len, max_len)
+    for i in 0:lim {
+        b := (*raw)[i] & 255
+        if b >= 32 && b != 127 {
+            out.push_byte(b)
+        }
+    }
+    << strings.trim_space(&out)
+}
+
+fn osc_percent_decode(raw &string) string {
+    $out := ""
+    $i := 0
+    while i < raw.len {
+        b := (*raw)[i] & 255
+        if b == 37 && i + 2 < raw.len {
+            hi := pcore.hex_nibble((*raw)[i + 1] & 255)
+            lo := pcore.hex_nibble((*raw)[i + 2] & 255)
+            if hi >= 0 && lo >= 0 {
+                dec := (hi << 4) | lo
+                if dec > 0 { out.push_byte(dec) }
+                i += 3
+                ->
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    << out
+}
+
+fn osc_parse_file_uri_cwd(uri &string) string {
+    t := strings.trim_space(uri)
+    low := pcore.to_lower_ascii(&t)
+    if !pcore.starts_with(&low, "file://") {
+        if pcore.starts_with(&t, "/") {
+            << osc_sanitize_text(&t, 512)
+        }
+        << ""
+    }
+    rest := t[7:t.len]
+    sl := pcore.index_of_byte(&rest, 47, 0)
+    if sl < 0 { << "/" }
+    raw_path := rest[sl:rest.len]
+    decoded := osc_percent_decode(&raw_path)
+    << osc_sanitize_text(&decoded, 512)
+}
+
+// Parse XTerm OSC 10/11/12 color specs: `#RRGGBB` or `rgb:RR/GG/BB` or `rgb:RRRR/GGGG/BBBB`.
+fn osc_parse_color_spec(raw &string, out_rgb $&int) bool {
+    t := strings.trim_space(raw)
+    if pcore.parse_hex_rgb(&t, out_rgb) { << true }
+    low := pcore.to_lower_ascii(&t)
+    if pcore.starts_with(&low, "rgb:") {
+        body := low[4:low.len]
+        parts := strings.split(&body, "/")
+        if parts.len == 3 {
+            $chans := [3]int{}
+            for pi in 0:3 {
+                seg := parts[pi]
+                if seg.len < 2 { << false }
+                hi := pcore.hex_nibble(seg[0] & 255)
+                lo := pcore.hex_nibble(seg[1] & 255)
+                if hi < 0 || lo < 0 { << false }
+                chans[pi] = (hi << 4) | lo
+            }
+            *out_rgb = (chans[0] << 16) | (chans[1] << 8) | chans[2]
+            << true
+        }
+    }
+    << false
+}
+
+fn osc_format_rgb16_reply(code int, rgb int) string {
+    hex := "0123456789abcdef"
+    r := (rgb >> 16) & 255
+    g := (rgb >> 8) & 255
+    b := rgb & 255
+    $rs := ""
+    rs.push_byte(hex[(r >> 4) & 15] & 255)
+    rs.push_byte(hex[r & 15] & 255)
+    $gs := ""
+    gs.push_byte(hex[(g >> 4) & 15] & 255)
+    gs.push_byte(hex[g & 15] & 255)
+    $bs := ""
+    bs.push_byte(hex[(b >> 4) & 15] & 255)
+    bs.push_byte(hex[b & 15] & 255)
+    e := pcore.esc()
+    << e + "]" + str(code) + ";rgb:" + rs + rs + "/" + gs + gs + "/" + bs + bs + e + "\\"
+}
+
+pub fn (o $&OscState) intern_hyperlink(params &string, uri &string) int {
+    clean_uri := osc_sanitize_text(uri, 1024)
+    if clean_uri.len == 0 { << 0 }
+    $id_param := ""
+    if params.len > 0 {
+        id_pos := pcore.index_of(params, "id=", 0)
+        if id_pos >= 0 {
+            sub := (*params)[id_pos + 3 : params.len]
+            col := pcore.index_of_byte(&sub, 58, 0)
+            if col >= 0 { id_param = sub[0:col] }
+            else { id_param = sub }
+        }
+    }
+    for i in 1:o.link_uris.len {
+        if o.link_uris[i] == clean_uri && o.link_ids[i] == id_param {
+            << i
+        }
+    }
+    if o.link_uris.len >= 512 {
+        o.link_uris[511] = clean_uri
+        o.link_ids[511] = id_param
+        << 511
+    }
+    o.link_uris.push(clean_uri)
+    o.link_ids.push(id_param)
+    << o.link_uris.len - 1
+}
+
+pub fn (o &OscState) hyperlink_uri(link_id int) string {
+    if link_id <= 0 || link_id >= o.link_uris.len { << "" }
+    << o.link_uris[link_id]
+}
+
+fn decode_b64_or_fallback(src &string, fallback string) string {
+    << base64.decode_string(*src + "") >>> (err) {
+        _ := err
+        << fallback
+    }
+}
+
+fn (o $&OscState) set_user_var(key &string, b64_val &string) {
+    k := osc_sanitize_text(key, 64)
+    if k.len == 0 { << }
+    decoded := decode_b64_or_fallback(b64_val, *b64_val + "")
+    v := osc_sanitize_text(&decoded, 256)
+    for i in 0:o.user_var_keys.len {
+        if o.user_var_keys[i] == k {
+            o.user_var_vals[i] = v
+            <<
+        }
+    }
+    if o.user_var_keys.len < 64 {
+        o.user_var_keys.push(k)
+        o.user_var_vals.push(v)
+    }
+}
+
+// Dispatches an OSC payload (`Ps ; Pt...`) and reports any OSC 133 row mark update or reply.
+pub fn (o $&OscState) dispatch(
+    payload &string,
+    cur_abs_row int,
+    cur_col int,
+    out_mark_row $&int,
+    out_mark_kind $&int,
+    out_mark_exit $&int,
+    out_mark_dur $&int,
+    out_reply $&string
+) {
+    *out_mark_row = -1
+    *out_mark_kind = MARK_NONE
+    *out_mark_exit = 0
+    *out_mark_dur = 0
+    *out_reply = ""
+    if payload.len == 0 { << }
+    semi := pcore.index_of_byte(payload, 59, 0)
+    $code_s := *payload
+    $rest := ""
+    if semi >= 0 {
+        code_s = (*payload)[0:semi]
+        rest = (*payload)[semi + 1 : payload.len]
+    }
+    code := pcore.parse_int_def(&code_s, -1)
+    if code == 0 || code == 2 {
+        title := osc_sanitize_text(&rest, 256)
+        if title.len > 0 {
+            o.window_title = title
+            if code == 0 { o.icon_title = title }
+        }
+        <<
+    }
+    if code == 1 {
+        it := osc_sanitize_text(&rest, 256)
+        if it.len > 0 { o.icon_title = it }
+        <<
+    }
+    if code == 7 {
+        cwd := osc_parse_file_uri_cwd(&rest)
+        if cwd.len > 0 { o.cwd = cwd }
+        <<
+    }
+    if code == 8 {
+        s2 := pcore.index_of_byte(&rest, 59, 0)
+        if s2 < 0 {
+            o.active_link_id = 0
+            <<
+        }
+        params := rest[0:s2]
+        uri := rest[s2 + 1 : rest.len]
+        o.active_link_id = o.intern_hyperlink(&params, &uri)
+        <<
+    }
+    if code == 10 || code == 11 || code == 12 {
+        spec := strings.trim_space(&rest)
+        if spec == "?" {
+            def_c := pcore.sel_i(code == 11, pcore.sel_i(o.dynamic_bg >= 0, o.dynamic_bg, 0x0A090D),
+                     pcore.sel_i(code == 10, pcore.sel_i(o.dynamic_fg >= 0, o.dynamic_fg, 0xF8FAFC),
+                     pcore.sel_i(o.dynamic_cursor >= 0, o.dynamic_cursor, pcore.XU_BRAND_GLOW)))
+            *out_reply = osc_format_rgb16_reply(code, def_c)
+            <<
+        }
+        $rgb := 0
+        if osc_parse_color_spec(&spec, $&rgb) {
+            if code == 10 { o.dynamic_fg = rgb }
+            else if code == 11 { o.dynamic_bg = rgb }
+            else { o.dynamic_cursor = rgb }
+        }
+        <<
+    }
+    if code == 110 {
+        o.dynamic_fg = -1
+        <<
+    }
+    if code == 111 {
+        o.dynamic_bg = -1
+        <<
+    }
+    if code == 112 {
+        o.dynamic_cursor = -1
+        <<
+    }
+    if code == 9 {
+        msg := osc_sanitize_text(&rest, 256)
+        if msg.len > 0 && o.notifications.len < 64 {
+            o.notifications.push(OscNotification{title: "Prompt", body: msg})
+        }
+        <<
+    }
+    if code == 777 {
+        if pcore.starts_with(&rest, "notify;") {
+            sub := (&rest)[7:rest.len]
+            s2 := pcore.index_of_byte(&sub, 59, 0)
+            $nt := "Prompt"
+            $nb := ""
+            if s2 >= 0 {
+                head_s := (&sub)[0:s2]
+                nt = osc_sanitize_text(&head_s, 128)
+                nb = (&sub)[s2 + 1 : sub.len]
+            } else {
+                nb = sub
+            }
+            clean_b := osc_sanitize_text(&nb, 256)
+            if clean_b.len > 0 && o.notifications.len < 64 {
+                o.notifications.push(OscNotification{title: nt, body: clean_b})
+            }
+        }
+        <<
+    }
+    if code == 52 {
+        if o.osc52_mode == "off" { << }
+        s2 := pcore.index_of_byte(&rest, 59, 0)
+        $b64 := ""
+        if s2 >= 0 { b64 = (&rest)[s2 + 1 : rest.len] }
+        else { b64 = rest + "" }
+        tb := strings.trim_space(&b64)
+        if tb == "?" {
+            if o.osc52_mode != "read-write" {
+                o.clipboard_read_blocked += 1
+            }
+            <<
+        }
+        decoded := decode_b64_or_fallback(&tb, "")
+        if decoded.len <= 65536 {
+            o.clipboard_pending = decoded
+            o.clipboard_dirty = true
+        }
+        <<
+    }
+    if code == 133 {
+        if rest.len == 0 { << }
+        kind_ch := rest[0] & 255
+        if kind_ch == 65 {
+            if o.marks.len >= 1024 {
+                $trimmed := []CommandMark{}
+                trimmed.reserve(o.marks.len - 256)
+                for mi in 256:o.marks.len {
+                    src_m := &o.marks[mi]
+                    trimmed.push(CommandMark{
+                        abs_row: src_m.abs_row,
+                        prompt_col: src_m.prompt_col,
+                        input_col: src_m.input_col,
+                        exec_abs_row: src_m.exec_abs_row,
+                        end_abs_row: src_m.end_abs_row,
+                        cmd_text: src_m.cmd_text + "",
+                        exit_code: src_m.exit_code,
+                        finished: src_m.finished,
+                        start_ms: src_m.start_ms,
+                        duration_ms: src_m.duration_ms
+                    })
+                }
+                o.marks = trimmed
+                if o.active_mark_idx >= 256 { o.active_mark_idx -= 256 }
+                else { o.active_mark_idx = -1 }
+            }
+            o.marks.push(CommandMark{
+                abs_row: cur_abs_row,
+                prompt_col: cur_col,
+                input_col: cur_col,
+                exec_abs_row: cur_abs_row,
+                end_abs_row: cur_abs_row,
+                cmd_text: "",
+                exit_code: 0,
+                finished: false,
+                start_ms: o.clock_ms,
+                duration_ms: 0
+            })
+            o.active_mark_idx = o.marks.len - 1
+            *out_mark_row = cur_abs_row
+            *out_mark_kind = MARK_PROMPT
+            <<
+        }
+        if kind_ch == 66 {
+            if o.active_mark_idx >= 0 && o.active_mark_idx < o.marks.len {
+                o.marks[o.active_mark_idx].input_col = cur_col
+            }
+            <<
+        }
+        if kind_ch == 67 {
+            if o.active_mark_idx >= 0 && o.active_mark_idx < o.marks.len {
+                o.marks[o.active_mark_idx].exec_abs_row = cur_abs_row
+                o.marks[o.active_mark_idx].start_ms = o.clock_ms
+            }
+            *out_mark_row = cur_abs_row
+            *out_mark_kind = MARK_EXEC
+            <<
+        }
+        if kind_ch == 68 {
+            $exit_c := 0
+            if rest.len > 2 && (rest[1] & 255) == 59 {
+                ex_s := rest[2:rest.len]
+                semi2 := pcore.index_of_byte(&ex_s, 59, 0)
+                if semi2 >= 0 {
+                    part := ex_s[0:semi2]
+                    exit_c = pcore.parse_int_def(&part, 0)
+                } else {
+                    exit_c = pcore.parse_int_def(&ex_s, 0)
+                }
+            }
+            $prompt_abs := cur_abs_row
+            $dur := 0
+            if o.active_mark_idx >= 0 && o.active_mark_idx < o.marks.len {
+                ami := o.active_mark_idx
+                m := $&o.marks[ami]
+                m.exit_code = exit_c
+                m.finished = true
+                m.end_abs_row = cur_abs_row
+                dur = pcore.max_i(0, int(o.clock_ms - m.start_ms))
+                m.duration_ms = dur
+                prompt_abs = m.abs_row
+            }
+            *out_mark_row = prompt_abs
+            *out_mark_kind = pcore.sel_i(exit_c == 0, MARK_DONE_OK, MARK_DONE_ERR)
+            *out_mark_exit = exit_c
+            *out_mark_dur = dur
+            <<
+        }
+        <<
+    }
+    if code == 1337 {
+        if pcore.starts_with(&rest, "CurrentDir=") {
+            dir := rest[11:rest.len]
+            clean := osc_sanitize_text(&dir, 512)
+            if clean.len > 0 { o.cwd = clean }
+        } else if pcore.starts_with(&rest, "SetProfile=") {
+            prof := rest[11:rest.len]
+            clean_p := osc_sanitize_text(&prof, 64)
+            if clean_p.len > 0 { o.requested_profile = clean_p }
+        } else if pcore.starts_with(&rest, "SetMark") {
+            *out_mark_row = cur_abs_row
+            *out_mark_kind = MARK_PROMPT
+        } else if pcore.starts_with(&rest, "SetUserVar=") {
+            kv := rest[11:rest.len]
+            eq := pcore.index_of_byte(&kv, 61, 0)
+            if eq > 0 {
+                k := kv[0:eq]
+                v := kv[eq + 1 : kv.len]
+                o.set_user_var(&k, &v)
+            }
+        }
+    }
+}

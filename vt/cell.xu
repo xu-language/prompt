@@ -1,0 +1,311 @@
+@prompt/vt
+
+pcore #prompt/core
+
+pub const COLOR_DEFAULT = -1
+pub const COLOR_TRUE_FLAG = 0x1000000
+
+pub const ATTR_BOLD = 1
+pub const ATTR_DIM = 2
+pub const ATTR_ITALIC = 4
+pub const ATTR_UNDERLINE = 8
+pub const ATTR_CURLY_UL = 16
+pub const ATTR_DOUBLE_UL = 32
+pub const ATTR_BLINK = 64
+pub const ATTR_INVERSE = 128
+pub const ATTR_HIDDEN = 256
+pub const ATTR_STRIKE = 512
+pub const ATTR_WIDE = 1024
+pub const ATTR_WIDE_CONT = 2048
+
+pub const MARK_NONE = 0
+pub const MARK_PROMPT = 1
+pub const MARK_EXEC = 2
+pub const MARK_DONE_OK = 3
+pub const MARK_DONE_ERR = 4
+
+pub struct Cell {
+    pub cp int
+    pub fg int
+    pub bg int
+    pub ul_color int
+    pub attrs int
+    pub cluster_id int
+    pub link_id int
+}
+
+pub struct TermRow {
+    pub cells []Cell
+    pub dirty bool
+    pub wrapped bool
+    pub mark_kind int
+    pub mark_exit int
+    pub mark_dur_ms int
+}
+
+pub struct ScrollbackRing {
+    pub cap int
+    pub head int
+    pub count int
+    pub total_pushed int
+    pub slots []TermRow
+}
+
+pub fn color_ansi(idx int) int {
+    << pcore.clamp_i(idx, 0, 255)
+}
+
+pub fn color_true(r int, g int, b int) int {
+    cr := pcore.clamp_i(r, 0, 255)
+    cg := pcore.clamp_i(g, 0, 255)
+    cb := pcore.clamp_i(b, 0, 255)
+    << COLOR_TRUE_FLAG | (cr << 16) | (cg << 8) | cb
+}
+
+pub fn cell_blank() Cell {
+    << Cell{
+        cp: 32,
+        fg: COLOR_DEFAULT,
+        bg: COLOR_DEFAULT,
+        ul_color: COLOR_DEFAULT,
+        attrs: 0,
+        cluster_id: 0,
+        link_id: 0
+    }
+}
+
+pub fn cell_blank_with_pen(pen &Cell) Cell {
+    << Cell{
+        cp: 32,
+        fg: pen.fg,
+        bg: pen.bg,
+        ul_color: pen.ul_color,
+        attrs: 0,
+        cluster_id: 0,
+        link_id: 0
+    }
+}
+
+pub fn cell_wide_cont(pen &Cell) Cell {
+    << Cell{
+        cp: 0,
+        fg: pen.fg,
+        bg: pen.bg,
+        ul_color: pen.ul_color,
+        attrs: pcore.bit_clear(pen.attrs, ATTR_WIDE) | ATTR_WIDE_CONT,
+        cluster_id: 0,
+        link_id: pen.link_id
+    }
+}
+
+pub fn resolve_color_rgb(c int, default_rgb int, theme &pcore.TermTheme, bold_brighten bool) int {
+    if c == COLOR_DEFAULT {
+        << default_rgb
+    }
+    if (c & COLOR_TRUE_FLAG) != 0 {
+        << c & 0x00FFFFFF
+    }
+    $idx := pcore.clamp_i(c, 0, 255)
+    if bold_brighten && idx >= 0 && idx < 8 {
+        idx += 8
+    }
+    << pcore.ansi256_to_rgb(idx, theme)
+}
+
+pub fn resolve_cell_colors(cell &Cell, theme &pcore.TermTheme, out_fg $&int, out_bg $&int, out_ul $&int) {
+    is_bold := (cell.attrs & ATTR_BOLD) != 0
+    $fg := resolve_color_rgb(cell.fg, theme.fg_rgb, theme, is_bold)
+    $bg := resolve_color_rgb(cell.bg, theme.canvas_bg, theme, false)
+    if (cell.attrs & ATTR_INVERSE) != 0 {
+        tmp := fg
+        fg = bg
+        bg = tmp
+    }
+    if (cell.attrs & ATTR_DIM) != 0 {
+        fg = pcore.dim_rgb(fg, bg)
+    }
+    if (cell.attrs & ATTR_HIDDEN) != 0 {
+        fg = bg
+    }
+    *out_fg = fg
+    *out_bg = bg
+    if cell.ul_color == COLOR_DEFAULT {
+        *out_ul = fg
+    } else {
+        *out_ul = resolve_color_rgb(cell.ul_color, fg, theme, false)
+    }
+}
+
+pub fn row_new(cols int, pen &Cell) TermRow {
+    c := pcore.max_i(1, cols)
+    $cells := []Cell{}
+    cells.reserve(c)
+    blank := cell_blank_with_pen(pen)
+    for _ in 0:c {
+        cells.push(blank)
+    }
+    << TermRow{
+        cells: cells,
+        dirty: true,
+        wrapped: false,
+        mark_kind: MARK_NONE,
+        mark_exit: 0,
+        mark_dur_ms: 0
+    }
+}
+
+pub fn row_clear(row $&TermRow, pen &Cell) {
+    blank := cell_blank_with_pen(pen)
+    for i in 0:row.cells.len {
+        row.cells[i] = blank
+    }
+    row.dirty = true
+    row.wrapped = false
+}
+
+pub fn row_trimmed_len(row &TermRow) int {
+    $last := row.cells.len
+    while last > 0 {
+        c := row.cells[last - 1]
+        if (c.attrs & (ATTR_WIDE | ATTR_WIDE_CONT)) != 0 {
+            <-
+        }
+        if c.cp != 32 || c.bg != COLOR_DEFAULT || c.link_id != 0 || (c.attrs & (ATTR_UNDERLINE | ATTR_CURLY_UL | ATTR_STRIKE | ATTR_INVERSE)) != 0 {
+            <-
+        }
+        last -= 1
+    }
+    << last
+}
+
+pub fn ring_new(capacity int) ScrollbackRing {
+    cap := pcore.clamp_i(capacity, 32, 100000)
+    << ScrollbackRing{
+        cap: cap,
+        head: 0,
+        count: 0,
+        total_pushed: 0,
+        slots: []TermRow{}
+    }
+}
+
+pub fn (r $&ScrollbackRing) clear() {
+    r.head = 0
+    r.count = 0
+    r.slots = []TermRow{}
+}
+
+// O(1) ring insertion with zero array shifting once capacity is reached.
+pub fn (r $&ScrollbackRing) push_row(row TermRow) {
+    cap := r.cap
+    if cap <= 0 { << }
+    r.total_pushed += 1
+    if r.slots.len < cap {
+        r.slots.push(row)
+        r.count = r.slots.len
+        <<
+    }
+    if r.count < cap {
+        idx := (r.head + r.count) % cap
+        r.slots[idx] = row
+        r.count += 1
+        <<
+    }
+    r.slots[r.head] = row
+    r.head = (r.head + 1) % cap
+}
+
+pub fn (r &ScrollbackRing) physical_index(logical_idx int) int {
+    n := r.slots.len
+    if r.count <= 0 || n <= 0 || logical_idx < 0 || logical_idx >= r.count { << -1 }
+    << (r.head + logical_idx) % n
+}
+
+pub fn row_clone(src &TermRow) TermRow {
+    $cells := []Cell{}
+    cells.reserve(src.cells.len)
+    for i in 0:src.cells.len {
+        cells.push(src.cells[i])
+    }
+    << TermRow{
+        cells: cells,
+        dirty: src.dirty,
+        wrapped: src.wrapped,
+        mark_kind: src.mark_kind,
+        mark_exit: src.mark_exit,
+        mark_dur_ms: src.mark_dur_ms
+    }
+}
+
+pub fn row_copy_into(dst $&TermRow, src &TermRow) {
+    $cells := []Cell{}
+    cells.reserve(src.cells.len)
+    for i in 0:src.cells.len {
+        cells.push(src.cells[i])
+    }
+    dst.cells = cells
+    dst.dirty = src.dirty
+    dst.wrapped = src.wrapped
+    dst.mark_kind = src.mark_kind
+    dst.mark_exit = src.mark_exit
+    dst.mark_dur_ms = src.mark_dur_ms
+}
+
+pub fn row_reset_clear(row $&TermRow, pen &Cell) {
+    blank := cell_blank_with_pen(pen)
+    for i in 0:row.cells.len {
+        row.cells[i] = blank
+    }
+    row.dirty = true
+    row.wrapped = false
+    row.mark_kind = MARK_NONE
+    row.mark_exit = 0
+    row.mark_dur_ms = 0
+}
+
+pub fn row_overwrite_in_place(dst $&TermRow, src &TermRow) {
+    if dst.cells.len == src.cells.len {
+        for i in 0:src.cells.len {
+            dst.cells[i] = src.cells[i]
+        }
+        dst.dirty = src.dirty
+        dst.wrapped = src.wrapped
+        dst.mark_kind = src.mark_kind
+        dst.mark_exit = src.mark_exit
+        dst.mark_dur_ms = src.mark_dur_ms
+        <<
+    }
+    row_copy_into(dst, src)
+}
+
+pub fn ring_push_row_ref(r $&ScrollbackRing, src &TermRow) {
+    cap := r.cap
+    if cap <= 0 { << }
+    r.total_pushed += 1
+    if r.slots.len < cap {
+        r.slots.push(row_clone(src))
+        r.count = r.slots.len
+        <<
+    }
+    if r.count < cap {
+        idx := (r.head + r.count) % cap
+        row_overwrite_in_place($&r.slots[idx], src)
+        r.count += 1
+        <<
+    }
+    h := r.head
+    row_overwrite_in_place($&r.slots[h], src)
+    r.head = (h + 1) % cap
+}
+
+pub fn (r $&ScrollbackRing) pop_newest(out_row $&TermRow) bool {
+    n := r.slots.len
+    if r.count <= 0 || n <= 0 { << false }
+    idx := (r.head + r.count - 1) % n
+    row_copy_into(out_row, &r.slots[idx])
+    r.count -= 1
+    if r.count == 0 {
+        r.head = 0
+    }
+    << true
+}

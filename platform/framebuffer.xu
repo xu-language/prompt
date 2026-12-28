@@ -1,0 +1,200 @@
+@prompt/platform
+
+pcore #prompt/core
+#strings
+
+pub struct SwRaster {
+    pub width int
+    pub height int
+    pub pixels string
+    pub fb_va u64
+    pub dirty_y0 int
+    pub dirty_y1 int
+}
+
+pub fn sw_raster_new(w int, h int) SwRaster {
+    cw := pcore.clamp_i(w, 64, 8192)
+    ch := pcore.clamp_i(h, 64, 8192)
+    zc_va := fb_zerocopy_map()
+    $pixels := ""
+    if zc_va == u64(0) {
+        sp := " "
+        pixels = strings.repeat(&sp, cw * ch * 4)
+    }
+    << SwRaster{
+        width: cw,
+        height: ch,
+        pixels: pixels,
+        fb_va: zc_va,
+        dirty_y0: 0,
+        dirty_y1: ch
+    }
+}
+
+pub fn (r $&SwRaster) ensure_size(w int, h int) {
+    cw := pcore.clamp_i(w, 64, 8192)
+    ch := pcore.clamp_i(h, 64, 8192)
+    if r.width == cw && r.height == ch && (r.fb_va != u64(0) || r.pixels.len == cw * ch * 4) {
+        <<
+    }
+    r.width = cw
+    r.height = ch
+    if r.fb_va == u64(0) {
+        sp := " "
+        r.pixels = strings.repeat(&sp, cw * ch * 4)
+    }
+    r.dirty_y0 = 0
+    r.dirty_y1 = ch
+}
+
+pub fn (r $&SwRaster) pix_ptr() *raw u32 {
+    if r.fb_va != u64(0) {
+        unsafe { << r.fb_va as *raw u32 }
+    }
+    unsafe {
+        desc := ($&r.pixels) as *raw u64
+        << (*desc) as *raw u32
+    }
+}
+
+pub fn (r $&SwRaster) mark_dirty_rows(y0 int, y1 int) {
+    cy0 := pcore.clamp_i(y0, 0, r.height)
+    cy1 := pcore.clamp_i(y1, 0, r.height)
+    if cy0 >= cy1 { << }
+    if r.dirty_y0 >= r.dirty_y1 {
+        r.dirty_y0 = cy0
+        r.dirty_y1 = cy1
+    } else {
+        r.dirty_y0 = pcore.min_i(r.dirty_y0, cy0)
+        r.dirty_y1 = pcore.max_i(r.dirty_y1, cy1)
+    }
+}
+
+pub fn (r $&SwRaster) reset_dirty() {
+    r.dirty_y0 = r.height
+    r.dirty_y1 = 0
+}
+
+pub fn (r $&SwRaster) fill_rect(x int, y int, w int, h int, rgb int) {
+    if w <= 0 || h <= 0 { << }
+    x0 := pcore.clamp_i(x, 0, r.width)
+    y0 := pcore.clamp_i(y, 0, r.height)
+    x1 := pcore.clamp_i(x + w, 0, r.width)
+    y1 := pcore.clamp_i(y + h, 0, r.height)
+    if x0 >= x1 || y0 >= y1 { << }
+    r.mark_dirty_rows(y0, y1)
+    px_val := u32(0xFF000000) | u32(rgb & 0x00FFFFFF)
+    pair := (u64(px_val) << u64(32)) | u64(px_val)
+    base := r.pix_ptr() as usize
+    if base == usize(0) { << }
+    span := x1 - x0
+    unsafe {
+        $yy := y0
+        while yy < y1 {
+            $dp := base + usize((yy * r.width + x0) * 4)
+            $rem := span
+            while rem >= 2 {
+                *(dp as *raw u64) = pair
+                dp += usize(8)
+                rem -= 2
+            }
+            if rem == 1 {
+                *(dp as *raw u32) = px_val
+            }
+            yy += 1
+        }
+    }
+}
+
+pub fn (r $&SwRaster) clear(rgb int) {
+    r.fill_rect(0, 0, r.width, r.height, rgb)
+}
+
+pub fn (r $&SwRaster) fill_rect_alpha(x int, y int, w int, h int, rgb int, alpha int) {
+    a := pcore.clamp_i(alpha, 0, 255)
+    if a <= 0 || w <= 0 || h <= 0 { << }
+    if a >= 255 {
+        r.fill_rect(x, y, w, h, rgb)
+        <<
+    }
+    x0 := pcore.clamp_i(x, 0, r.width)
+    y0 := pcore.clamp_i(y, 0, r.height)
+    x1 := pcore.clamp_i(x + w, 0, r.width)
+    y1 := pcore.clamp_i(y + h, 0, r.height)
+    if x0 >= x1 || y0 >= y1 { << }
+    r.mark_dirty_rows(y0, y1)
+    base := r.pix_ptr() as usize
+    if base == usize(0) { << }
+    fr := (rgb >> 16) & 255
+    fg := (rgb >> 8) & 255
+    fb := rgb & 255
+    inv := 255 - a
+    unsafe {
+        $yy := y0
+        while yy < y1 {
+            $dp := base + usize((yy * r.width + x0) * 4)
+            $xx := x0
+            while xx < x1 {
+                dst := int(*(dp as *raw u32))
+                nr := (fr * a + ((dst >> 16) & 255) * inv + 127) / 255
+                ng := (fg * a + ((dst >> 8) & 255) * inv + 127) / 255
+                nb := (fb * a + (dst & 255) * inv + 127) / 255
+                *(dp as *raw u32) = u32(0xFF000000) | u32((nr << 16) | (ng << 8) | nb)
+                dp += usize(4)
+                xx += 1
+            }
+            yy += 1
+        }
+    }
+}
+
+pub fn (r $&SwRaster) draw_border(x int, y int, w int, h int, rgb int) {
+    if w <= 0 || h <= 0 { << }
+    r.fill_rect(x, y, w, 1, rgb)
+    r.fill_rect(x, y + h - 1, w, 1, rgb)
+    r.fill_rect(x, y, 1, h, rgb)
+    r.fill_rect(x + w - 1, y, 1, h, rgb)
+}
+
+pub fn (r $&SwRaster) put_pixel_blend(x int, y int, rgb int, alpha int) {
+    if x < 0 || x >= r.width || y < 0 || y >= r.height || alpha <= 0 { << }
+    base := r.pix_ptr() as usize
+    if base == usize(0) { << }
+    dp := base + usize((y * r.width + x) * 4)
+    unsafe {
+        if alpha >= 255 {
+            *(dp as *raw u32) = u32(0xFF000000) | u32(rgb & 0x00FFFFFF)
+            <<
+        }
+        dst := int(*(dp as *raw u32))
+        inv := 255 - alpha
+        nr := (((rgb >> 16) & 255) * alpha + ((dst >> 16) & 255) * inv + 127) / 255
+        ng := (((rgb >> 8) & 255) * alpha + ((dst >> 8) & 255) * inv + 127) / 255
+        nb := ((rgb & 255) * alpha + (dst & 255) * inv + 127) / 255
+        *(dp as *raw u32) = u32(0xFF000000) | u32((nr << 16) | (ng << 8) | nb)
+    }
+}
+
+pub fn (r $&SwRaster) present_rows_native(y0 int, y1 int) {
+    cy0 := pcore.clamp_i(y0, 0, r.height)
+    cy1 := pcore.clamp_i(y1, 0, r.height)
+    if cy0 < cy1 {
+        _ := fb_zerocopy_present(cy0, cy1)
+    }
+}
+
+pub fn (r $&SwRaster) pixel_sample_hash() int {
+    base := r.pix_ptr() as usize
+    if base == usize(0) { << 0 }
+    $acc := 0
+    total := r.width * r.height
+    unsafe {
+        $i := 0
+        while i < total {
+            p := (base + usize(i * 4)) as *raw u32
+            acc = (acc * 31 + int(*p)) & 0x7FFFFFFF
+            i += 193
+        }
+    }
+    << acc
+}

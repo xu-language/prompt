@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+python3 scripts/check_git_hygiene.py --staged
+python3 scripts/module_versions.py --check
+python3 scripts/check_version.py
+python3 scripts/check_layering.py

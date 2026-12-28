@@ -1,0 +1,175 @@
+@prompt/zle
+
+pcore #prompt/core
+psh #prompt/shell
+pcomp #prompt/comp
+
+pub struct ZleSession {
+    pub env psh.ShellEnv
+    pub line string
+    pub history []string
+    pub hist_idx int
+    pub esc_state int
+    pub csi_buf string
+    pub closed bool
+}
+
+pub fn zle_new(initial_cwd string) ZleSession {
+    << ZleSession{
+        env: psh.shell_env_new(initial_cwd),
+        line: "",
+        history: []string{},
+        hist_idx: 0,
+        esc_state: 0,
+        csi_buf: "",
+        closed: false
+    }
+}
+
+pub fn (z &ZleSession) initial_stream() string {
+    << z.env.welcome_banner() + z.env.format_prompt(true)
+}
+
+fn zle_erase_line_seq(old_line &string) string {
+    cols := pcore.string_display_cols(old_line)
+    if cols <= 0 { << "" }
+    $out := ""
+    bse := pcore.bs_erase()
+    for _ in 0:cols { out = out + bse }
+    << out
+}
+
+fn (z $&ZleSession) replace_line(new_line string) string {
+    erase := zle_erase_line_seq(&z.line)
+    z.line = new_line
+    << erase + z.line
+}
+
+// Feeds raw terminal input bytes into the line editor and returns output bytes to send to the terminal.
+pub fn (z $&ZleSession) feed_input(input &string) string {
+    if z.closed || input.len == 0 { << "" }
+    $out := ""
+    $i := 0
+    while i < input.len {
+        b := (*input)[i] & 255
+        i += 1
+        if z.esc_state == 1 {
+            if b == 91 || b == 79 { // '[' or 'O'
+                z.esc_state = 2
+                z.csi_buf = ""
+            } else {
+                z.esc_state = 0
+            }
+            ->
+        }
+        if z.esc_state == 2 {
+            if b >= 64 && b <= 126 {
+                z.esc_state = 0
+                // Ignore bracketed paste wrappers ESC[200~ and ESC[201~
+                if b == 126 && (z.csi_buf == "200" || z.csi_buf == "201") {
+                    ->
+                }
+                if b == 65 { // Up arrow: previous history
+                    if z.history.len > 0 && z.hist_idx > 0 {
+                        z.hist_idx -= 1
+                        hi := z.hist_idx
+                        hstr := z.history[hi] + ""
+                        out = out + z.replace_line(hstr)
+                    }
+                } else if b == 66 { // Down arrow: next history
+                    if z.hist_idx + 1 < z.history.len {
+                        z.hist_idx += 1
+                        hi := z.hist_idx
+                        hstr := z.history[hi] + ""
+                        out = out + z.replace_line(hstr)
+                    } else if z.hist_idx < z.history.len {
+                        z.hist_idx = z.history.len
+                        out = out + z.replace_line("")
+                    }
+                }
+            } else if z.csi_buf.len < 16 {
+                cb := $&z.csi_buf
+                cb.push_byte(b)
+            }
+            ->
+        }
+        if b == 27 {
+            z.esc_state = 1
+            ->
+        }
+        if b == 13 || b == 10 { // Enter
+            cmd_line := z.line + ""
+            z.line = ""
+            if cmd_line.len > 0 {
+                if z.history.len == 0 || z.history[z.history.len - 1] != cmd_line {
+                    z.history.push(cmd_line + "")
+                }
+            }
+            z.hist_idx = z.history.len
+            e := pcore.esc()
+            bel := pcore.bel()
+            out = out + e + "]133;C" + bel + "\r\n"
+            res := z.env.eval_line(&cmd_line, true)
+            out = out + res.output
+            out = out + e + "]133;D;" + str(res.exit_code) + bel
+            if res.should_exit {
+                z.closed = true
+                <-
+            }
+            out = out + z.env.format_prompt(true)
+            ->
+        }
+        if b == 127 || b == 8 { // Backspace
+            if z.line.len > 0 {
+                $cut := z.line.len - 1
+                while cut > 0 && ((z.line[cut] & 0xC0) == 0x80) {
+                    cut -= 1
+                }
+                removed := (&z.line)[cut:z.line.len]
+                w := pcore.max_i(1, pcore.string_display_cols(&removed))
+                z.line = (&z.line)[0:cut]
+                bse := pcore.bs_erase()
+                for _ in 0:w { out = out + bse }
+            }
+            ->
+        }
+        if b == 3 { // Ctrl+C
+            z.line = ""
+            z.env.last_exit = 130
+            out = out + "^C\r\n" + pcore.esc() + "]133;D;130" + pcore.bel() + z.env.format_prompt(true)
+            ->
+        }
+        if b == 12 { // Ctrl+L
+            e := pcore.esc()
+            out = out + e + "[2J" + e + "[H" + z.env.format_prompt(true) + z.line
+            ->
+        }
+        if b == 21 { // Ctrl+U
+            out = out + z.replace_line("")
+            ->
+        }
+        if b == 9 { // Tab completion
+            if pcore.index_of_byte(&z.line, 32, 0) < 0 {
+                cr := pcomp.complete_command_prefix(&z.line)
+                if cr.common_suffix.len > 0 {
+                    z.line = z.line + cr.common_suffix
+                    out = out + cr.common_suffix
+                } else if cr.candidates.len > 1 {
+                    out = out + "\r\n"
+                    for ci in 0:cr.candidates.len {
+                        if ci > 0 { out = out + "  " }
+                        out = out + cr.candidates[ci]
+                    }
+                    out = out + "\r\n" + z.env.format_prompt(true) + z.line
+                }
+            }
+            ->
+        }
+        if b >= 32 {
+            ln := $&z.line
+            ln.push_byte(b)
+            out.push_byte(b)
+        }
+    }
+    << out
+}

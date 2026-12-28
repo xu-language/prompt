@@ -1,0 +1,140 @@
+@prompt/platform
+$xuos
+
+pcore #prompt/core
+
+pub struct HostDesktopWindow {
+    pub active bool
+    pub rgba_valid bool
+    pub pending_text []string
+}
+
+static $g_fb_w int = pcore.DEF_WIN_W
+static $g_fb_h int = pcore.DEF_WIN_H
+
+fn fb_zerocopy_map() u64 { << xuos_ring_fb_map() }
+
+fn fb_zerocopy_present(y0 int, y1 int) bool { << xuos_ring_fb_present(y0, y1) }
+
+pub fn input_native_poll(buf_ptr u64, max_bytes int) int { << xuos_ring_input_poll(buf_ptr, max_bytes) }
+
+pub fn vfs_native_read_vmo(path &string) string { << xuos_vfs_read_vmo(path) }
+
+pub fn fb_native_set_cursor(shape int) bool { << xuos_fb_set_cursor(shape) }
+
+pub fn locale_native_get() string { << xuos_locale_get() }
+
+pub fn locale_native_set(loc &string) bool { << xuos_locale_set(loc) }
+
+pub fn sys_native_telemetry(kind int) string { << xuos_telemetry(kind) }
+
+pub fn bootstrap_native_recv(out_tag $&u64) string { << xuos_bootstrap_recv(out_tag) }
+
+pub fn bootstrap_native_send(msg &string) bool { << xuos_bootstrap_send(msg) }
+
+pub fn set_fb_size(w int, h int) {
+    cw := pcore.clamp_i(w, 64, 8192)
+    ch := pcore.clamp_i(h, 64, 8192)
+    unsafe {
+        g_fb_w = cw
+        g_fb_h = ch
+    }
+}
+
+pub fn set_fb_dpr(dpr int) { _ := dpr }
+
+pub fn fb_dpr() int { << 1 }
+
+pub fn fb_w() int { unsafe { << g_fb_w } }
+
+pub fn fb_h() int { unsafe { << g_fb_h } }
+
+pub fn fb_native_query_size(out_w $&int, out_h $&int) bool { << xuos_fb_query_size(out_w, out_h) }
+
+pub fn host_clipboard_get() string { << "" }
+
+pub fn host_clipboard_set(text &string) bool {
+    _ := text
+    << false
+}
+
+pub fn host_desktop_window_empty() HostDesktopWindow {
+    << HostDesktopWindow{active: false, rgba_valid: false, pending_text: []string{}}
+}
+
+pub fn host_desktop_pixel_scale(h &HostDesktopWindow) int {
+    _ := h
+    << 1
+}
+
+pub fn host_desktop_open(h $&HostDesktopWindow, title &string, w int, h_px int) bool {
+    _ := h
+    _ := title
+    _ := w
+    _ := h_px
+    << false
+}
+
+pub fn host_desktop_window_size(h &HostDesktopWindow, out_w $&int, out_h $&int) bool {
+    _ := h
+    *out_w = fb_w()
+    *out_h = fb_h()
+    << false
+}
+
+pub fn host_desktop_set_title(h $&HostDesktopWindow, title &string) {
+    _ := h
+    _ := title
+}
+
+pub fn host_desktop_minimize(h $&HostDesktopWindow) { _ := h }
+
+pub fn host_desktop_toggle_maximize(h $&HostDesktopWindow) bool {
+    _ := h
+    << false
+}
+
+pub fn host_desktop_set_cursor(h $&HostDesktopWindow, shape int) {
+    _ := h
+    _ := fb_native_set_cursor(shape)
+}
+
+pub fn host_desktop_close(h $&HostDesktopWindow) { h.active = false }
+
+pub fn host_desktop_present_rows(h $&HostDesktopWindow, raster $&SwRaster, src_y0 int, src_y1 int) {
+    _ := h
+    _ := raster
+    _ := src_y0
+    _ := src_y1
+}
+
+pub fn host_desktop_present(h $&HostDesktopWindow, raster $&SwRaster) {
+    _ := h
+    _ := raster
+}
+
+pub fn host_desktop_encode_png_bytes(raster $&SwRaster) string {
+    _ := raster
+    << ""
+}
+
+pub fn host_desktop_encode_png_base64(raster $&SwRaster) string {
+    _ := raster
+    << ""
+}
+
+pub fn host_desktop_save_png(raster $&SwRaster, path &string) bool {
+    _ := raster
+    _ := path
+    << false
+}
+
+pub fn host_desktop_poll_events(h $&HostDesktopWindow, req_exit $&bool) string {
+    _ := h
+    _ := req_exit
+    << ""
+}
+
+pub fn platform_gpu_status() string { << "xuos-vmo" }
+
+pub fn platform_sleep_ms(ms int) { xuos_sleep_ms(ms) }

@@ -1,0 +1,76 @@
+# Prompt (令台) Appearance, Layout & Keybinding Configuration
+
+# Color Scheme: obsidian-dark | paper-light | dracula | nord | solarized-dark | gruvbox-dark
+theme = "obsidian-dark"
+
+# Typography & Cell Geometry
+font_family = "JetBrains Mono"
+font_size = 14
+line_height_pct = 115
+cell_width_pct = 100
+bold_is_bright = true
+
+# Window Chrome & Layout Density
+# chrome_style: full | compact | zen
+chrome_style = "full"
+# tab_bar_mode: top | bottom | auto | hidden
+tab_bar_mode = "top"
+show_statusbar = true
+show_semantic_gutter = true
+# scrollbar_mode: auto | always | never
+scrollbar_mode = "auto"
+
+# Pane Spacing, Padding & Focus Highlight
+window_padding_x = 8
+window_padding_y = 6
+pane_gap = 4
+pane_dim_inactive_pct = 18
+background_opacity_pct = 100
+
+# Cursor, Bell & Security
+# cursor_shape: block | bar | underline
+cursor_shape = "block"
+cursor_blink = true
+visual_bell = true
+scrollback_lines = 10000
+osc52_clipboard = "write-only"
+bracketed_paste_sanitize = true
+
+# Default Shell & Locale
+shell = "xush"
+locale = "zh-CN"
+
+# Optional Custom Hex Color Overrides (leave empty to use theme preset)
+# custom_bg = "#0A090D"
+# custom_fg = "#F8FAFC"
+# custom_cursor = "#FF385C"
+# custom_selection = "#312B4A"
+# custom_accent = "#E11D48"
+
+# Named Profiles (switch via Cmd+, drawer or `ui profile <name>` / OSC 1337;SetProfile=<name>)
+[profile.coding]
+theme = "obsidian-dark"
+chrome_style = "compact"
+font_size = 14
+line_height_pct = 118
+window_padding_x = 12
+window_padding_y = 8
+cursor_shape = "bar"
+
+[profile.presentation]
+theme = "paper-light"
+chrome_style = "zen"
+font_size = 20
+line_height_pct = 125
+window_padding_x = 20
+window_padding_y = 16
+pane_dim_inactive_pct = 0
+
+[profile.ops]
+theme = "nord"
+chrome_style = "full"
+font_size = 13
+line_height_pct = 105
+window_padding_x = 6
+window_padding_y = 4
+pane_dim_inactive_pct = 28

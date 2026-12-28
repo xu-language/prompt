@@ -1,0 +1,771 @@
+@prompt/vt
+
+pcore #prompt/core
+
+pub const CHARSET_ASCII = 0
+pub const CHARSET_DEC_SPECIAL = 1
+
+pub struct SavedCursor {
+    pub valid bool
+    pub row int
+    pub col int
+    pub pen Cell
+    pub origin_mode bool
+    pub pending_wrap bool
+    pub charset_g0 int
+    pub charset_g1 int
+    pub gl_set int
+}
+
+pub struct ScreenGrid {
+    pub cols int
+    pub rows int
+    pub primary []TermRow
+    pub alt []TermRow
+    pub using_alt bool
+    pub scrollback ScrollbackRing
+    pub graphemes []string
+    pub cur_row int
+    pub cur_col int
+    pub pending_wrap bool
+    pub scroll_top int
+    pub scroll_bottom int
+    pub pen Cell
+    pub saved_primary SavedCursor
+    pub saved_alt SavedCursor
+    pub tabs []bool
+    pub charset_g0 int
+    pub charset_g1 int
+    pub gl_set int
+    pub auto_wrap bool
+    pub origin_mode bool
+    pub insert_mode bool
+    pub cursor_visible bool
+    pub cursor_shape int
+    pub view_offset int
+    pub sel_active bool
+    pub sel_start_abs int
+    pub sel_start_col int
+    pub sel_end_abs int
+    pub sel_end_col int
+    pub last_printed_cp int
+    pub last_printed_row int
+    pub last_printed_col int
+    pub last_was_zwj bool
+}
+
+pub fn dec_special_graphics_cp(cp int) int {
+    if cp < 0x60 || cp > 0x7E { << cp }
+    if cp == 0x60 { << 0x25C6 }
+    if cp == 0x61 { << 0x2592 }
+    if cp == 0x66 { << 0x00B0 }
+    if cp == 0x67 { << 0x00B1 }
+    if cp == 0x6A { << 0x2518 }
+    if cp == 0x6B { << 0x2510 }
+    if cp == 0x6C { << 0x250C }
+    if cp == 0x6D { << 0x2514 }
+    if cp == 0x6E { << 0x253C }
+    if cp == 0x6F { << 0x23BA }
+    if cp == 0x70 { << 0x23BB }
+    if cp == 0x71 { << 0x2500 }
+    if cp == 0x72 { << 0x23BC }
+    if cp == 0x73 { << 0x23BD }
+    if cp == 0x74 { << 0x251C }
+    if cp == 0x75 { << 0x2524 }
+    if cp == 0x76 { << 0x2534 }
+    if cp == 0x77 { << 0x252C }
+    if cp == 0x78 { << 0x2502 }
+    if cp == 0x79 { << 0x2264 }
+    if cp == 0x7A { << 0x2265 }
+    if cp == 0x7B { << 0x03C0 }
+    if cp == 0x7C { << 0x2260 }
+    if cp == 0x7D { << 0x00A3 }
+    if cp == 0x7E { << 0x00B7 }
+    << cp
+}
+
+fn saved_cursor_empty() SavedCursor {
+    << SavedCursor{
+        valid: false,
+        row: 0,
+        col: 0,
+        pen: cell_blank(),
+        origin_mode: false,
+        pending_wrap: false,
+        charset_g0: CHARSET_ASCII,
+        charset_g1: CHARSET_ASCII,
+        gl_set: 0
+    }
+}
+
+fn build_tabs(cols int) []bool {
+    $tabs := []bool{}
+    tabs.reserve(cols)
+    for c in 0:cols {
+        tabs.push(c > 0 && (c % 8) == 0)
+    }
+    << tabs
+}
+
+pub fn grid_new(cols int, rows int, scrollback_cap int) ScreenGrid {
+    c := pcore.clamp_i(cols, 4, 512)
+    r := pcore.clamp_i(rows, 2, 256)
+    pen := cell_blank()
+    $prim := []TermRow{}
+    $alt := []TermRow{}
+    prim.reserve(r)
+    alt.reserve(r)
+    for _ in 0:r {
+        prim.push(row_new(c, &pen))
+        alt.push(row_new(c, &pen))
+    }
+    << ScreenGrid{
+        cols: c,
+        rows: r,
+        primary: prim,
+        alt: alt,
+        using_alt: false,
+        scrollback: ring_new(scrollback_cap),
+        graphemes: [""],
+        cur_row: 0,
+        cur_col: 0,
+        pending_wrap: false,
+        scroll_top: 0,
+        scroll_bottom: r - 1,
+        pen: pen,
+        saved_primary: saved_cursor_empty(),
+        saved_alt: saved_cursor_empty(),
+        tabs: build_tabs(c),
+        charset_g0: CHARSET_ASCII,
+        charset_g1: CHARSET_ASCII,
+        gl_set: 0,
+        auto_wrap: true,
+        origin_mode: false,
+        insert_mode: false,
+        cursor_visible: true,
+        cursor_shape: pcore.CURSOR_BLOCK,
+        view_offset: 0,
+        sel_active: false,
+        sel_start_abs: 0,
+        sel_start_col: 0,
+        sel_end_abs: 0,
+        sel_end_col: 0,
+        last_printed_cp: 32,
+        last_printed_row: -1,
+        last_printed_col: -1,
+        last_was_zwj: false
+    }
+}
+
+pub fn (g &ScreenGrid) active_charset() int {
+    if g.gl_set == 1 { << g.charset_g1 }
+    << g.charset_g0
+}
+
+pub fn (g &ScreenGrid) cur_abs_row() int {
+    if g.using_alt { << g.cur_row }
+    << g.scrollback.total_pushed + g.cur_row
+}
+
+pub fn (g &ScreenGrid) oldest_abs_row() int {
+    if g.using_alt { << 0 }
+    << g.scrollback.total_pushed - g.scrollback.count
+}
+
+pub fn (g &ScreenGrid) screen_row(r int) &TermRow {
+    idx := pcore.clamp_i(r, 0, g.rows - 1)
+    if g.using_alt { << &g.alt[idx] }
+    << &g.primary[idx]
+}
+
+pub fn (g $&ScreenGrid) screen_row_mut(r int) $&TermRow {
+    idx := pcore.clamp_i(r, 0, g.rows - 1)
+    if g.using_alt { << $&g.alt[idx] }
+    << $&g.primary[idx]
+}
+
+pub fn (g $&ScreenGrid) mark_all_dirty() {
+    for r in 0:g.rows {
+        if g.using_alt { g.alt[r].dirty = true }
+        else { g.primary[r].dirty = true }
+    }
+}
+
+pub fn (g $&ScreenGrid) clear_dirty_flags() {
+    for r in 0:g.rows {
+        if g.using_alt { g.alt[r].dirty = false }
+        else { g.primary[r].dirty = false }
+    }
+}
+
+pub fn (g $&ScreenGrid) set_abs_row_mark(abs_row int, kind int, exit_code int, dur_ms int) {
+    if kind == MARK_NONE || g.using_alt { << }
+    base_abs := g.scrollback.total_pushed
+    if abs_row >= base_abs && abs_row < base_abs + g.rows {
+        sr := abs_row - base_abs
+        g.primary[sr].mark_kind = kind
+        g.primary[sr].mark_exit = exit_code
+        g.primary[sr].mark_dur_ms = dur_ms
+        g.primary[sr].dirty = true
+        <<
+    }
+    oldest := base_abs - g.scrollback.count
+    if abs_row >= oldest && abs_row < base_abs {
+        pidx := g.scrollback.physical_index(abs_row - oldest)
+        if pidx >= 0 {
+            g.scrollback.slots[pidx].mark_kind = kind
+            g.scrollback.slots[pidx].mark_exit = exit_code
+            g.scrollback.slots[pidx].mark_dur_ms = dur_ms
+        }
+    }
+}
+
+fn fix_wide_overwrite(row $&TermRow, col int) {
+    if col < 0 || col >= row.cells.len { << }
+    cur := row.cells[col]
+    if (cur.attrs & ATTR_WIDE_CONT) != 0 {
+        if col > 0 && (row.cells[col - 1].attrs & ATTR_WIDE) != 0 {
+            row.cells[col - 1].cp = 32
+            row.cells[col - 1].attrs = pcore.bit_clear(row.cells[col - 1].attrs, ATTR_WIDE)
+            row.cells[col - 1].cluster_id = 0
+        }
+        row.cells[col].cp = 32
+        row.cells[col].attrs = pcore.bit_clear(row.cells[col].attrs, ATTR_WIDE_CONT)
+    } else if (cur.attrs & ATTR_WIDE) != 0 {
+        if col + 1 < row.cells.len && (row.cells[col + 1].attrs & ATTR_WIDE_CONT) != 0 {
+            row.cells[col + 1].cp = 32
+            row.cells[col + 1].attrs = pcore.bit_clear(row.cells[col + 1].attrs, ATTR_WIDE_CONT)
+        }
+        row.cells[col].attrs = pcore.bit_clear(row.cells[col].attrs, ATTR_WIDE)
+    }
+}
+
+fn copy_row_in_slice(rows $&[]TermRow, dst_idx int, src_idx int) {
+    n_cells := rows[src_idx].cells.len
+    if rows[dst_idx].cells.len == n_cells {
+        for c in 0:n_cells {
+            rows[dst_idx].cells[c] = rows[src_idx].cells[c]
+        }
+        rows[dst_idx].wrapped = rows[src_idx].wrapped
+        rows[dst_idx].mark_kind = rows[src_idx].mark_kind
+        rows[dst_idx].mark_exit = rows[src_idx].mark_exit
+        rows[dst_idx].mark_dur_ms = rows[src_idx].mark_dur_ms
+        rows[dst_idx].dirty = true
+    } else {
+        shifted := row_clone(&rows[src_idx])
+        rows[dst_idx] = shifted
+        rows[dst_idx].dirty = true
+    }
+}
+
+pub fn (g $&ScreenGrid) scroll_up_region(top int, bottom int, count int, push_sb bool) {
+    t := pcore.clamp_i(top, 0, g.rows - 1)
+    b := pcore.clamp_i(bottom, t, g.rows - 1)
+    span := b - t + 1
+    n := pcore.clamp_i(count, 1, span)
+    pen := g.pen
+    cols := g.cols
+    for _ in 0:n {
+        if !g.using_alt && push_sb && t == 0 {
+            ring_push_row_ref($&g.scrollback, &g.primary[0])
+            if g.view_offset > 0 {
+                g.view_offset = pcore.min_i(g.scrollback.count, g.view_offset + 1)
+            }
+        }
+        $r := t
+        while r < b {
+            next_r := r + 1
+            if g.using_alt {
+                copy_row_in_slice($&g.alt, r, next_r)
+            } else {
+                copy_row_in_slice($&g.primary, r, next_r)
+            }
+            r += 1
+        }
+        if g.using_alt {
+            if g.alt[b].cells.len == cols { row_reset_clear($&g.alt[b], &pen) }
+            else { g.alt[b] = row_new(cols, &pen) }
+        } else {
+            if g.primary[b].cells.len == cols { row_reset_clear($&g.primary[b], &pen) }
+            else { g.primary[b] = row_new(cols, &pen) }
+        }
+    }
+}
+
+pub fn (g $&ScreenGrid) scroll_down_region(top int, bottom int, count int) {
+    t := pcore.clamp_i(top, 0, g.rows - 1)
+    b := pcore.clamp_i(bottom, t, g.rows - 1)
+    span := b - t + 1
+    n := pcore.clamp_i(count, 1, span)
+    pen := g.pen
+    cols := g.cols
+    for _ in 0:n {
+        $r := b
+        while r > t {
+            prev_r := r - 1
+            if g.using_alt {
+                copy_row_in_slice($&g.alt, r, prev_r)
+            } else {
+                copy_row_in_slice($&g.primary, r, prev_r)
+            }
+            r -= 1
+        }
+        if g.using_alt {
+            if g.alt[t].cells.len == cols { row_reset_clear($&g.alt[t], &pen) }
+            else { g.alt[t] = row_new(cols, &pen) }
+        } else {
+            if g.primary[t].cells.len == cols { row_reset_clear($&g.primary[t], &pen) }
+            else { g.primary[t] = row_new(cols, &pen) }
+        }
+    }
+}
+
+pub fn (g $&ScreenGrid) linefeed(mark_soft_wrap bool) {
+    if mark_soft_wrap {
+        cur_r := g.cur_row
+        rm := g.screen_row_mut(cur_r)
+        rm.wrapped = true
+    }
+    g.pending_wrap = false
+    if g.cur_row == g.scroll_bottom {
+        st := g.scroll_top
+        sb := g.scroll_bottom
+        g.scroll_up_region(st, sb, 1, st == 0)
+    } else if g.cur_row + 1 < g.rows {
+        g.cur_row += 1
+    }
+}
+
+pub fn (g $&ScreenGrid) reverse_index() {
+    g.pending_wrap = false
+    if g.cur_row == g.scroll_top {
+        st := g.scroll_top
+        sb := g.scroll_bottom
+        g.scroll_down_region(st, sb, 1)
+    } else if g.cur_row > 0 {
+        g.cur_row -= 1
+    }
+}
+
+pub fn (g $&ScreenGrid) carriage_return() {
+    g.cur_col = 0
+    g.pending_wrap = false
+}
+
+pub fn (g $&ScreenGrid) backspace() {
+    if g.pending_wrap {
+        g.pending_wrap = false
+    } else if g.cur_col > 0 {
+        g.cur_col -= 1
+    }
+}
+
+pub fn (g $&ScreenGrid) tab_forward(count int) {
+    g.pending_wrap = false
+    n := pcore.max_i(1, count)
+    for _ in 0:n {
+        $c := g.cur_col + 1
+        while c < g.cols && (c >= g.tabs.len || !g.tabs[c]) {
+            c += 1
+        }
+        g.cur_col = pcore.min_i(g.cols - 1, c)
+    }
+}
+
+pub fn (g $&ScreenGrid) tab_backward(count int) {
+    g.pending_wrap = false
+    n := pcore.max_i(1, count)
+    for _ in 0:n {
+        $c := g.cur_col - 1
+        while c > 0 && (c >= g.tabs.len || !g.tabs[c]) {
+            c -= 1
+        }
+        g.cur_col = pcore.max_i(0, c)
+    }
+}
+
+fn (g $&ScreenGrid) intern_grapheme(suffix &string) int {
+    if suffix.len == 0 { << 0 }
+    for i in 1:g.graphemes.len {
+        if g.graphemes[i] == *suffix { << i }
+    }
+    if g.graphemes.len >= 2048 {
+        g.graphemes[2047] = *suffix + ""
+        << 2047
+    }
+    g.graphemes.push(*suffix + "")
+    << g.graphemes.len - 1
+}
+
+pub fn (g $&ScreenGrid) put_ascii_run(s &string, start int, end int, link_id int) {
+    $i := start
+    $base_cell := g.pen
+    base_cell.attrs = pcore.bit_clear(base_cell.attrs, ATTR_WIDE | ATTR_WIDE_CONT)
+    base_cell.cluster_id = 0
+    base_cell.link_id = link_id
+    while i < end {
+        if g.pending_wrap {
+            if g.auto_wrap {
+                g.cur_col = 0
+                g.linefeed(true)
+            } else {
+                g.pending_wrap = false
+            }
+        }
+        cur_r := g.cur_row
+        cur_c := g.cur_col
+        cols := g.cols
+        avail := pcore.min_i(end - i, cols - cur_c)
+        row := g.screen_row_mut(cur_r)
+        row.dirty = true
+        $k := 0
+        while k < avail {
+            col := cur_c + k
+            old_attrs := row.cells[col].attrs
+            if (old_attrs & (ATTR_WIDE | ATTR_WIDE_CONT)) != 0 {
+                fix_wide_overwrite(row, col)
+            }
+            $c := base_cell
+            c.cp = (*s)[i + k] & 255
+            row.cells[col] = c
+            k += 1
+        }
+        last_b := (*s)[i + avail - 1] & 255
+        g.last_printed_cp = last_b
+        g.last_printed_row = cur_r
+        g.last_printed_col = cur_c + avail - 1
+        g.last_was_zwj = false
+        if cur_c + avail >= cols {
+            g.cur_col = cols - 1
+            g.pending_wrap = g.auto_wrap
+        } else {
+            g.cur_col = cur_c + avail
+        }
+        i += avail
+    }
+}
+
+pub fn (g $&ScreenGrid) put_codepoint(raw_cp int, link_id int) {
+    $cp := raw_cp
+    if g.active_charset() == CHARSET_DEC_SPECIAL && cp >= 0x60 && cp <= 0x7E {
+        cp = dec_special_graphics_cp(cp)
+    }
+    if g.last_printed_row == g.cur_row && g.last_printed_col >= 0 && g.last_printed_col < g.cols && pcore.is_grapheme_extend(g.last_was_zwj, cp) {
+        cur_r := g.cur_row
+        lcol := g.last_printed_col
+        prev_cid := g.screen_row(cur_r).cells[lcol].cluster_id
+        $suf := ""
+        if prev_cid > 0 && prev_cid < g.graphemes.len {
+            suf = g.graphemes[prev_cid] + ""
+        }
+        pcore.append_utf8_cp($&suf, cp)
+        new_cid := g.intern_grapheme(&suf)
+        row_ext := g.screen_row_mut(cur_r)
+        row_ext.cells[lcol].cluster_id = new_cid
+        row_ext.dirty = true
+        g.last_was_zwj = cp == 0x200D
+        <<
+    }
+    w := pcore.cp_display_width(cp)
+    if w <= 0 {
+        g.last_was_zwj = cp == 0x200D
+        <<
+    }
+    if g.pending_wrap {
+        if g.auto_wrap {
+            g.cur_col = 0
+            g.linefeed(true)
+        } else {
+            g.pending_wrap = false
+        }
+    }
+    if w == 2 && g.cur_col == g.cols - 1 {
+        pen_snap := g.pen
+        edge_r := g.cur_row
+        edge_c := g.cur_col
+        if g.auto_wrap && g.cols >= 2 {
+            pad_blank := cell_blank_with_pen(&pen_snap)
+            row_pad := g.screen_row_mut(edge_r)
+            fix_wide_overwrite(row_pad, edge_c)
+            row_pad.cells[edge_c] = pad_blank
+            row_pad.dirty = true
+            g.cur_col = 0
+            g.linefeed(true)
+        } else {
+            w1_blank := cell_blank_with_pen(&pen_snap)
+            row_edge := g.screen_row_mut(edge_r)
+            fix_wide_overwrite(row_edge, edge_c)
+            row_edge.cells[edge_c] = w1_blank
+            row_edge.dirty = true
+            <<
+        }
+    }
+    if g.insert_mode {
+        g.insert_blank_chars(w)
+    }
+    cur_r := g.cur_row
+    cur_c := g.cur_col
+    cols := g.cols
+    pen := g.pen
+    $c := pen
+    c.cp = cp
+    c.cluster_id = 0
+    c.link_id = link_id
+    if w == 2 && cur_c + 1 < cols {
+        $cont := cell_wide_cont(&pen)
+        cont.link_id = link_id
+        c.attrs = pcore.bit_clear(c.attrs, ATTR_WIDE_CONT) | ATTR_WIDE
+        row_w := g.screen_row_mut(cur_r)
+        row_w.dirty = true
+        fix_wide_overwrite(row_w, cur_c)
+        fix_wide_overwrite(row_w, cur_c + 1)
+        row_w.cells[cur_c] = c
+        row_w.cells[cur_c + 1] = cont
+        g.last_printed_cp = cp
+        g.last_printed_row = cur_r
+        g.last_printed_col = cur_c
+        g.last_was_zwj = false
+        if cur_c + 2 >= cols {
+            g.cur_col = cols - 1
+            g.pending_wrap = g.auto_wrap
+        } else {
+            g.cur_col = cur_c + 2
+        }
+        <<
+    }
+    c.attrs = pcore.bit_clear(c.attrs, ATTR_WIDE | ATTR_WIDE_CONT)
+    row_n := g.screen_row_mut(cur_r)
+    row_n.dirty = true
+    fix_wide_overwrite(row_n, cur_c)
+    row_n.cells[cur_c] = c
+    g.last_printed_cp = cp
+    g.last_printed_row = cur_r
+    g.last_printed_col = cur_c
+    g.last_was_zwj = false
+    if cur_c + 1 >= cols {
+        g.cur_col = cols - 1
+        g.pending_wrap = g.auto_wrap
+    } else {
+        g.cur_col = cur_c + 1
+    }
+}
+
+pub fn (g $&ScreenGrid) set_cursor_pos(row_1based int, col_1based int) {
+    g.pending_wrap = false
+    min_r := pcore.sel_i(g.origin_mode, g.scroll_top, 0)
+    max_r := pcore.sel_i(g.origin_mode, g.scroll_bottom, g.rows - 1)
+    target_r := min_r + pcore.max_i(0, row_1based - 1)
+    g.cur_row = pcore.clamp_i(target_r, min_r, max_r)
+    g.cur_col = pcore.clamp_i(col_1based - 1, 0, g.cols - 1)
+}
+
+pub fn (g $&ScreenGrid) set_scroll_region(top_1based int, bot_1based int) {
+    t := pcore.clamp_i(pcore.sel_i(top_1based <= 0, 1, top_1based) - 1, 0, g.rows - 1)
+    b := pcore.clamp_i(pcore.sel_i(bot_1based <= 0, g.rows, bot_1based) - 1, 0, g.rows - 1)
+    if t < b {
+        g.scroll_top = t
+        g.scroll_bottom = b
+    } else {
+        g.scroll_top = 0
+        g.scroll_bottom = g.rows - 1
+    }
+    g.set_cursor_pos(1, 1)
+}
+
+pub fn (g $&ScreenGrid) erase_in_line(mode int) {
+    cur_r := g.cur_row
+    cur_c := g.cur_col
+    cols := g.cols
+    pen := g.pen
+    blank := cell_blank_with_pen(&pen)
+    row := g.screen_row_mut(cur_r)
+    $c0 := 0
+    $c1 := cols
+    if mode == 0 {
+        c0 = cur_c
+        row.wrapped = false
+    } else if mode == 1 {
+        c1 = pcore.min_i(cols, cur_c + 1)
+    } else if mode == 2 {
+        row.wrapped = false
+    } else {
+        <<
+    }
+    for c in c0:c1 {
+        fix_wide_overwrite(row, c)
+        row.cells[c] = blank
+    }
+    row.dirty = true
+}
+
+pub fn (g $&ScreenGrid) erase_in_display(mode int) {
+    if mode == 3 {
+        if !g.using_alt { g.scrollback.clear() }
+        g.view_offset = 0
+        g.mark_all_dirty()
+        <<
+    }
+    pen := g.pen
+    rows := g.rows
+    cur_r := g.cur_row
+    if mode == 0 {
+        g.erase_in_line(0)
+        for r in (cur_r + 1):rows {
+            row_clear(g.screen_row_mut(r), &pen)
+        }
+    } else if mode == 1 {
+        for r in 0:cur_r {
+            row_clear(g.screen_row_mut(r), &pen)
+        }
+        g.erase_in_line(1)
+    } else if mode == 2 {
+        for r in 0:rows {
+            row_clear(g.screen_row_mut(r), &pen)
+        }
+    }
+}
+
+pub fn (g $&ScreenGrid) erase_chars(count int) {
+    cur_r := g.cur_row
+    cur_c := g.cur_col
+    cols := g.cols
+    pen := g.pen
+    n := pcore.clamp_i(count, 1, cols - cur_c)
+    blank := cell_blank_with_pen(&pen)
+    row := g.screen_row_mut(cur_r)
+    for k in 0:n {
+        fix_wide_overwrite(row, cur_c + k)
+        row.cells[cur_c + k] = blank
+    }
+    row.dirty = true
+}
+
+pub fn (g $&ScreenGrid) insert_blank_chars(count int) {
+    cur_r := g.cur_row
+    cur_c := g.cur_col
+    cols := g.cols
+    pen := g.pen
+    n := pcore.clamp_i(count, 1, cols - cur_c)
+    blank := cell_blank_with_pen(&pen)
+    row := g.screen_row_mut(cur_r)
+    fix_wide_overwrite(row, cur_c)
+    fix_wide_overwrite(row, cols - n)
+    $c := cols - 1
+    while c >= cur_c + n {
+        row.cells[c] = row.cells[c - n]
+        c -= 1
+    }
+    for k in 0:n {
+        row.cells[cur_c + k] = blank
+    }
+    row.wrapped = false
+    row.dirty = true
+}
+
+pub fn (g $&ScreenGrid) delete_chars(count int) {
+    cur_r := g.cur_row
+    cur_c := g.cur_col
+    cols := g.cols
+    pen := g.pen
+    n := pcore.clamp_i(count, 1, cols - cur_c)
+    blank := cell_blank_with_pen(&pen)
+    row := g.screen_row_mut(cur_r)
+    fix_wide_overwrite(row, cur_c)
+    if cur_c + n < cols {
+        fix_wide_overwrite(row, cur_c + n)
+    }
+    $c := cur_c
+    while c < cols - n {
+        row.cells[c] = row.cells[c + n]
+        c += 1
+    }
+    for c2 in (cols - n):cols {
+        row.cells[c2] = blank
+    }
+    row.wrapped = false
+    row.dirty = true
+}
+
+pub fn (g $&ScreenGrid) insert_lines(count int) {
+    if g.cur_row < g.scroll_top || g.cur_row > g.scroll_bottom { << }
+    g.pending_wrap = false
+    cr := g.cur_row
+    sb := g.scroll_bottom
+    g.scroll_down_region(cr, sb, count)
+}
+
+pub fn (g $&ScreenGrid) delete_lines(count int) {
+    if g.cur_row < g.scroll_top || g.cur_row > g.scroll_bottom { << }
+    g.pending_wrap = false
+    cr := g.cur_row
+    sb := g.scroll_bottom
+    g.scroll_up_region(cr, sb, count, false)
+}
+
+pub fn (g $&ScreenGrid) save_cursor() {
+    sc := SavedCursor{
+        valid: true,
+        row: g.cur_row,
+        col: g.cur_col,
+        pen: g.pen,
+        origin_mode: g.origin_mode,
+        pending_wrap: g.pending_wrap,
+        charset_g0: g.charset_g0,
+        charset_g1: g.charset_g1,
+        gl_set: g.gl_set
+    }
+    if g.using_alt { g.saved_alt = sc }
+    else { g.saved_primary = sc }
+}
+
+pub fn (g $&ScreenGrid) restore_cursor() {
+    sc := pcore.sel_i(g.using_alt, 1, 0)
+    $s := g.saved_primary
+    if sc == 1 { s = g.saved_alt }
+    if !s.valid {
+        g.cur_row = 0
+        g.cur_col = 0
+        g.pending_wrap = false
+        <<
+    }
+    g.cur_row = pcore.clamp_i(s.row, 0, g.rows - 1)
+    g.cur_col = pcore.clamp_i(s.col, 0, g.cols - 1)
+    g.pen = s.pen
+    g.origin_mode = s.origin_mode
+    g.pending_wrap = s.pending_wrap
+    g.charset_g0 = s.charset_g0
+    g.charset_g1 = s.charset_g1
+    g.gl_set = s.gl_set
+}
+
+pub fn (g $&ScreenGrid) enter_alt_screen(save_cur bool, clear_alt bool) {
+    if save_cur && !g.using_alt {
+        g.save_cursor()
+    }
+    g.using_alt = true
+    g.view_offset = 0
+    g.scroll_top = 0
+    g.scroll_bottom = g.rows - 1
+    if clear_alt {
+        blank_pen := cell_blank()
+        rows := g.rows
+        for r in 0:rows {
+            row_clear($&g.alt[r], &blank_pen)
+        }
+        g.cur_row = 0
+        g.cur_col = 0
+        g.pending_wrap = false
+    }
+    g.mark_all_dirty()
+}
+
+pub fn (g $&ScreenGrid) leave_alt_screen(restore_cur bool) {
+    if !g.using_alt { << }
+    g.using_alt = false
+    g.scroll_top = 0
+    g.scroll_bottom = g.rows - 1
+    if restore_cur {
+        g.restore_cursor()
+    }
+    g.mark_all_dirty()
+}

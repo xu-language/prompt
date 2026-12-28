@@ -1,0 +1,40 @@
+# Build outputs
+/build/
+/bin/
+/target/
+/site/dist/
+*.xex
+*.exe
+*.xuobj
+*.xulib
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+
+# Local development docs and process artifacts
+/docs/
+/tmp/
+/temp/
+/notes/
+/reports/
+/artifacts/
+PROGRESS.md
+TODO.md
+TASKS.md
+PLAN.md
+
+# OS and editor state
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.log
+*.tmp
+__pycache__/
+.pytest_cache/

@@ -1,0 +1,45 @@
+@prompt/comp
+
+pcore #prompt/core
+psh #prompt/shell
+
+pub struct CompletionResult {
+    pub common_suffix string
+    pub candidates []string
+}
+
+pub fn complete_command_prefix(prefix &string) CompletionResult {
+    if prefix.len == 0 {
+        << CompletionResult{common_suffix: "", candidates: psh.shell_builtin_names()}
+    }
+    names := psh.shell_builtin_names()
+    $matches := []string{}
+    for i in 0:names.len {
+        if pcore.starts_with(&names[i], *prefix + "") {
+            matches.push(names[i])
+        }
+    }
+    if matches.len == 0 {
+        << CompletionResult{common_suffix: "", candidates: matches}
+    }
+    if matches.len == 1 {
+        m := matches[0]
+        suf := m[prefix.len : m.len] + " "
+        << CompletionResult{common_suffix: suf, candidates: matches}
+    }
+    $common := matches[0]
+    for i in 1:matches.len {
+        m := matches[i]
+        $k := 0
+        lim := pcore.min_i(common.len, m.len)
+        while k < lim && (common[k] & 255) == (m[k] & 255) {
+            k += 1
+        }
+        common = common[0:k]
+    }
+    $suf := ""
+    if common.len > prefix.len {
+        suf = common[prefix.len : common.len]
+    }
+    << CompletionResult{common_suffix: suf, candidates: matches}
+}

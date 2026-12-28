@@ -1,0 +1,269 @@
+@prompt/core
+
+// Official XUOS VI Manual v2.6.0 Brand Palette
+pub const XU_BRAND_500 = 0xE11D48
+pub const XU_BRAND_GLOW = 0xFF385C
+pub const XU_AMBER = 0xF59E0B
+pub const XU_SUCCESS = 0x10B981
+pub const XU_SKY = 0x38BDF8
+pub const XU_VIOLET = 0xA855F7
+
+pub struct TermTheme {
+    pub is_dark bool
+    pub name string
+    pub label string
+    pub canvas_bg int
+    pub surface_bg int
+    pub elevated_bg int
+    pub border_rgb int
+    pub fg_rgb int
+    pub muted_rgb int
+    pub cursor_rgb int
+    pub selection_bg int
+    pub accent_rgb int
+    pub ansi16 [16]int
+}
+
+pub fn builtin_theme_names() []string {
+    << [
+        "obsidian-dark",
+        "paper-light",
+        "dracula",
+        "nord",
+        "solarized-dark",
+        "gruvbox-dark"
+    ]
+}
+
+pub fn theme_clone(t &TermTheme) TermTheme {
+    << TermTheme{
+        is_dark: t.is_dark,
+        name: t.name + "",
+        label: t.label + "",
+        canvas_bg: t.canvas_bg,
+        surface_bg: t.surface_bg,
+        elevated_bg: t.elevated_bg,
+        border_rgb: t.border_rgb,
+        fg_rgb: t.fg_rgb,
+        muted_rgb: t.muted_rgb,
+        cursor_rgb: t.cursor_rgb,
+        selection_bg: t.selection_bg,
+        accent_rgb: t.accent_rgb,
+        ansi16: t.ansi16
+    }
+}
+
+pub fn theme_obsidian_dark() TermTheme {
+    << TermTheme{
+        is_dark: true,
+        name: "obsidian-dark",
+        label: "Obsidian Dark",
+        canvas_bg: 0x0A090D,
+        surface_bg: 0x121018,
+        elevated_bg: 0x1A1824,
+        border_rgb: 0x2A2738,
+        fg_rgb: 0xF8FAFC,
+        muted_rgb: 0x94A3B8,
+        cursor_rgb: XU_BRAND_GLOW,
+        selection_bg: 0x312B4A,
+        accent_rgb: XU_BRAND_500,
+        ansi16: [16]int{
+            0x181622, 0xF43F5E, 0x10B981, 0xF59E0B,
+            0x38BDF8, 0xC084FC, 0x2DD4BF, 0xCBD5E1,
+            0x64748B, 0xFF385C, 0x34D399, 0xFBBF24,
+            0x7DD3FC, 0xD8B4FE, 0x5EEAD4, 0xF8FAFC
+        }
+    }
+}
+
+pub fn theme_paper_light() TermTheme {
+    << TermTheme{
+        is_dark: false,
+        name: "paper-light",
+        label: "Paper Light",
+        canvas_bg: 0xF1F3F5,
+        surface_bg: 0xFFFFFF,
+        elevated_bg: 0xFAF9F6,
+        border_rgb: 0xCBD5E1,
+        fg_rgb: 0x111827,
+        muted_rgb: 0x64748B,
+        cursor_rgb: XU_BRAND_500,
+        selection_bg: 0xFCE7F3,
+        accent_rgb: XU_BRAND_500,
+        ansi16: [16]int{
+            0x1E293B, 0xE11D48, 0x059669, 0xD97706,
+            0x0284C7, 0x9333EA, 0x0D9488, 0xE2E8F0,
+            0x64748B, 0xF43F5E, 0x10B981, 0xF59E0B,
+            0x0EA5E9, 0xA855F7, 0x14B8A6, 0x0F172A
+        }
+    }
+}
+
+pub fn theme_dracula() TermTheme {
+    << TermTheme{
+        is_dark: true,
+        name: "dracula",
+        label: "Dracula",
+        canvas_bg: 0x282A36,
+        surface_bg: 0x21222C,
+        elevated_bg: 0x343746,
+        border_rgb: 0x44475A,
+        fg_rgb: 0xF8F8F2,
+        muted_rgb: 0x9EA8C7,
+        cursor_rgb: 0xFF79C6,
+        selection_bg: 0x44475A,
+        accent_rgb: 0xBD93F9,
+        ansi16: [16]int{
+            0x21222C, 0xFF5555, 0x50FA7B, 0xF1FA8C,
+            0xBD93F9, 0xFF79C6, 0x8BE9FD, 0xF8F8F2,
+            0x6272A4, 0xFF6E6E, 0x69FF94, 0xFFFFA5,
+            0xD6ACFF, 0xFF92DF, 0xA4FFFF, 0xFFFFFF
+        }
+    }
+}
+
+pub fn theme_nord() TermTheme {
+    << TermTheme{
+        is_dark: true,
+        name: "nord",
+        label: "Nord",
+        canvas_bg: 0x2E3440,
+        surface_bg: 0x272C36,
+        elevated_bg: 0x3B4252,
+        border_rgb: 0x4C566A,
+        fg_rgb: 0xECEFF4,
+        muted_rgb: 0x9AA5B8,
+        cursor_rgb: 0x88C0D0,
+        selection_bg: 0x434C5E,
+        accent_rgb: 0x88C0D0,
+        ansi16: [16]int{
+            0x3B4252, 0xBF616A, 0xA3BE8C, 0xEBCB8B,
+            0x81A1C1, 0xB48EAD, 0x88C0D0, 0xE5E9F0,
+            0x4C566A, 0xD08770, 0xA3BE8C, 0xEBCB8B,
+            0x81A1C1, 0xB48EAD, 0x8FBCBB, 0xECEFF4
+        }
+    }
+}
+
+pub fn theme_solarized_dark() TermTheme {
+    << TermTheme{
+        is_dark: true,
+        name: "solarized-dark",
+        label: "Solarized Dark",
+        canvas_bg: 0x002B36,
+        surface_bg: 0x073642,
+        elevated_bg: 0x0B3E4B,
+        border_rgb: 0x1E5563,
+        fg_rgb: 0x93A1A1,
+        muted_rgb: 0x657B83,
+        cursor_rgb: 0x2AA198,
+        selection_bg: 0x0E4958,
+        accent_rgb: 0x268BD2,
+        ansi16: [16]int{
+            0x073642, 0xDC322F, 0x859900, 0xB58900,
+            0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
+            0x586E75, 0xCB4B16, 0x859900, 0xB58900,
+            0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3
+        }
+    }
+}
+
+pub fn theme_gruvbox_dark() TermTheme {
+    << TermTheme{
+        is_dark: true,
+        name: "gruvbox-dark",
+        label: "Gruvbox Dark",
+        canvas_bg: 0x282828,
+        surface_bg: 0x1D2021,
+        elevated_bg: 0x32302F,
+        border_rgb: 0x504945,
+        fg_rgb: 0xEBDBB2,
+        muted_rgb: 0xA89984,
+        cursor_rgb: 0xFE8019,
+        selection_bg: 0x3C3836,
+        accent_rgb: 0xFABD2F,
+        ansi16: [16]int{
+            0x282828, 0xCC241D, 0x98971A, 0xD79921,
+            0x458588, 0xB16286, 0x689D6A, 0xA89984,
+            0x928374, 0xFB4934, 0xB8BB26, 0xFABD2F,
+            0x83A598, 0xD3869B, 0x8EC07C, 0xEBDBB2
+        }
+    }
+}
+
+pub fn theme_by_name(name &string) TermTheme {
+    low := to_lower_ascii(name)
+    if low == "light" || low == "paper-light" || low == "paper" {
+        << theme_paper_light()
+    }
+    if low == "dracula" {
+        << theme_dracula()
+    }
+    if low == "nord" {
+        << theme_nord()
+    }
+    if low == "solarized-dark" || low == "solarized" {
+        << theme_solarized_dark()
+    }
+    if low == "gruvbox-dark" || low == "gruvbox" {
+        << theme_gruvbox_dark()
+    }
+    << theme_obsidian_dark()
+}
+
+pub fn next_builtin_theme_name(cur &string) string {
+    names := builtin_theme_names()
+    if names.len == 0 { << "obsidian-dark" }
+    low := to_lower_ascii(cur)
+    for i in 0:names.len {
+        if names[i] == low {
+            if i + 1 < names.len { << names[i + 1] }
+            << names[0]
+        }
+    }
+    << names[0]
+}
+
+pub fn ansi256_to_rgb(idx int, theme &TermTheme) int {
+    c := clamp_i(idx, 0, 255)
+    if c < 16 {
+        << theme.ansi16[c]
+    }
+    if c >= 232 {
+        g := 8 + (c - 232) * 10
+        << (g << 16) | (g << 8) | g
+    }
+    n := c - 16
+    ri := n / 36
+    gi := (n / 6) % 6
+    bi := n % 6
+    r := sel_i(ri == 0, 0, 55 + ri * 40)
+    g := sel_i(gi == 0, 0, 55 + gi * 40)
+    b := sel_i(bi == 0, 0, 55 + bi * 40)
+    << (r << 16) | (g << 8) | b
+}
+
+pub fn blend_rgb(fg int, bg int, alpha_255 int) int {
+    a := clamp_i(alpha_255, 0, 255)
+    if a <= 0 { << bg }
+    if a >= 255 { << fg }
+    inv := 255 - a
+    r := (((fg >> 16) & 255) * a + ((bg >> 16) & 255) * inv + 127) / 255
+    g := (((fg >> 8) & 255) * a + ((bg >> 8) & 255) * inv + 127) / 255
+    b := ((fg & 255) * a + (bg & 255) * inv + 127) / 255
+    << (r << 16) | (g << 8) | b
+}
+
+pub fn dim_rgb(rgb int, bg int) int {
+    << blend_rgb(rgb, bg, 148)
+}
+
+pub fn format_hex_rgb(rgb int) string {
+    hex := "0123456789ABCDEF"
+    $out := "#"
+    for sh in 0:6 {
+        nib := (rgb >> ((5 - sh) * 4)) & 15
+        out.push_byte(hex[nib] & 255)
+    }
+    << out
+}

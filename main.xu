@@ -1,0 +1,350 @@
+@main
+
+pcore #prompt/core
+plat #prompt/platform
+prend #prompt/render
+papp #prompt/app
+#os
+#strings
+
+fn read_ev_i32(buf &string, off int) int {
+    $v := (buf[off] & 255) |
+          ((buf[off + 1] & 255) << 8) |
+          ((buf[off + 2] & 255) << 16) |
+          ((buf[off + 3] & 255) << 24)
+    if (v & 0x80000000) != 0 { v = v - 0x100000000 }
+    << v
+}
+
+fn print_help() {
+    println("Prompt (" + pcore.PROMPT_NAME_ZH + ") " + pcore.PROMPT_VERSION + " — " + pcore.PROMPT_BUNDLE_ID)
+    println("Usage:")
+    println("  prompt                                Launch interactive GPU/framebuffer terminal")
+    println("  prompt --theme <name>                 Override theme (obsidian-dark|paper-light|dracula|nord|solarized-dark|gruvbox-dark)")
+    println("  prompt --profile <name>               Start with profile (default|coding|presentation|ops)")
+    println("  prompt --chrome <full|compact|zen>    Override window chrome density")
+    println("  prompt --font-size <10..36>           Override monospace font size")
+    println("  prompt --prefs                        Open with Appearance & UI Customization drawer visible")
+    println("  prompt --version                      Print version")
+    println("  prompt --caps                         Print platform capability JSON")
+    println("  prompt --smoke                        Run headless VT500 + Split-Pane + UI Customization self-test")
+    println("  prompt --headless --screenshot <path.png> [--cmd \"<command>\"] [--dump-diag-json <path.json>]")
+}
+
+fn print_caps_json() {
+    c := plat.platform_caps()
+    println("{\"bundle\":\"" + pcore.PROMPT_BUNDLE_ID + "\",\"version\":\"" + pcore.PROMPT_VERSION + "\",\"os\":\"" + c.os_name + "\",\"hosted\":" + pcore.sel_s(c.is_hosted, "true", "false") + ",\"xuos\":" + pcore.sel_s(c.is_xuos, "true", "false") + ",\"gpu\":\"" + c.gpu_backend + "\"}")
+}
+
+fn run_headless_or_smoke(
+    cfg pcore.PromptConfig,
+    is_smoke bool,
+    open_prefs bool,
+    shot_path &string,
+    diag_path &string,
+    init_cmd &string
+) int {
+    $fonts := prend.font_context_new(cfg.font_size, !is_smoke)
+    $app := papp.app_new(pcore.DEF_WIN_W, pcore.DEF_WIN_H, cfg, "/tmp")
+    app.prefs_open = open_prefs
+    $raster := plat.sw_raster_new(app.width, app.height)
+
+    pi0 := app.active_pane_index()
+    if pi0 >= 0 {
+        if init_cmd.len > 0 {
+            _ := app.panes[pi0].run_command_line(*init_cmd + "")
+        } else {
+            _ := app.panes[pi0].run_command_line("palette")
+            _ := app.panes[pi0].run_command_line("status")
+        }
+    }
+    _ := app.split_active_pane(true)
+    pi1 := app.active_pane_index()
+    if pi1 >= 0 {
+        _ := app.panes[pi1].run_command_line("box")
+    }
+
+    app.render($&raster, $&fonts)
+    h_dark := raster.pixel_sample_hash()
+
+    if shot_path.len > 0 && plat.platform_is_hosted() {
+        if !plat.host_desktop_save_png($&raster, shot_path) {
+            println("[PROMPT] FAIL: could not write screenshot to " + *shot_path)
+            << 1
+        }
+        println("[PROMPT] Saved screenshot: " + *shot_path)
+    }
+
+    if diag_path.len > 0 && pi0 >= 0 {
+        dj := app.panes[pi0].diagnostics_json()
+        if !plat.atomic_write_file(*diag_path + "", dj) {
+            println("[PROMPT] FAIL: could not write diagnostics JSON to " + *diag_path)
+            << 1
+        }
+    }
+
+    if is_smoke {
+        app.set_theme_by_name("paper-light")
+        app.render($&raster, $&fonts)
+        h_light := raster.pixel_sample_hash()
+
+        _ := app.apply_profile("coding")
+        app.prefs_open = true
+        app.render($&raster, $&fonts)
+        h_prefs := raster.pixel_sample_hash()
+
+        if h_dark == 0 || h_light == 0 || h_prefs == 0 || h_dark == h_light || h_light == h_prefs {
+            println("[PROMPT] SMOKE FAIL: invalid raster hash dark=" + str(h_dark) + " light=" + str(h_light) + " prefs=" + str(h_prefs))
+            << 2
+        }
+        if pi0 < 0 || app.panes[pi0].term.osc.marks.len < 2 || app.panes[pi0].term.simd_fast_bytes <= i64(0) {
+            println("[PROMPT] SMOKE FAIL: VT500 / OSC 133 / SIMD counters did not trigger")
+            << 3
+        }
+        println("[PROMPT] SMOKE PASS v" + pcore.PROMPT_VERSION + " panes=" + str(app.panes.len) + " themes=" + str(pcore.builtin_theme_names().len) + " marks=" + str(app.panes[pi0].term.osc.marks.len) + " simd_bytes=" + str(int(app.panes[pi0].term.simd_fast_bytes)) + " h_dark=" + str(h_dark) + " h_light=" + str(h_light) + " h_prefs=" + str(h_prefs))
+    }
+    << 0
+}
+
+fn run_xuos_native() int {
+    $fw := pcore.DEF_WIN_W
+    $fh := pcore.DEF_WIN_H
+    _ := plat.fb_native_query_size($&fw, $&fh)
+    plat.set_fb_size(fw, fh)
+    mode_s := plat.sys_native_telemetry(6)
+    is_smoke := pcore.index_of(&mode_s, "smoke", 0) >= 0
+
+    $cfg := plat.platform_load_config()
+    $boot_ipc_ok := false
+    for _ in 0:4 {
+        $tag := u64(0)
+        msg := plat.bootstrap_native_recv($&tag)
+        if msg.len == 0 { <- }
+        if tag == u64(0x58455831) && msg == "XEX-BOOT-CAP-OK!" {
+            boot_ipc_ok = true
+        } else if tag == u64(0x58415050) {
+            parts := strings.split(&msg, ";")
+            for kv in parts {
+                if pcore.starts_with(&kv, "theme=light") { cfg.theme_name = "paper-light" }
+                else if pcore.starts_with(&kv, "theme=dark") { cfg.theme_name = "obsidian-dark" }
+            }
+        }
+    }
+
+    $fonts := prend.font_context_new(cfg.font_size, !is_smoke)
+    $app := papp.app_new(fw, fh, cfg, "/tmp")
+    $raster := plat.sw_raster_new(fw, fh)
+    if raster.fb_va == u64(0) {
+        println("[PROMPT] XUOS framebuffer map failed")
+        << 1
+    }
+
+    app.render($&raster, $&fonts)
+    raster.present_rows_native(0, fh)
+    if is_smoke {
+        h1 := raster.pixel_sample_hash()
+        app.set_theme_by_name("paper-light")
+        app.render($&raster, $&fonts)
+        raster.present_rows_native(0, fh)
+        h2 := raster.pixel_sample_hash()
+        ipc_s := pcore.sel_i(boot_ipc_ok, 1, 0)
+        println("[XUPROMPT] ABI=xuos nipc=" + str(ipc_s) + " h1=" + str(h1) + " h2=" + str(h2) + " OK")
+        reply := "theme=" + pcore.sel_s(app.theme.is_dark, "dark", "light") + ";cwd=" + app.active_cwd()
+        _ := plat.bootstrap_native_send(&reply)
+        << pcore.sel_i(h1 != 0 && h1 != h2, 0, 2)
+    }
+
+    $ibuf := [256]u8{}
+    while !app.request_exit {
+        $got := 0
+        unsafe {
+            got = plat.input_native_poll((($&ibuf[0]) as *raw u8) as u64, 256)
+        }
+        $dirty := false
+        $off := 0
+        while off + 16 <= got {
+            ek := int(ibuf[off]) | (int(ibuf[off + 1]) << 8)
+            ex := int(ibuf[off + 4]) | (int(ibuf[off + 5]) << 8)
+            ey := int(ibuf[off + 8]) | (int(ibuf[off + 9]) << 8)
+            ev := int(ibuf[off + 12]) | (int(ibuf[off + 13]) << 8) | (int(ibuf[off + 14]) << 16) | (int(ibuf[off + 15]) << 24)
+            off += 16
+            if ek == 2 {
+                if app.handle_pointer_down(ex, ey) { dirty = true }
+            } else if ek == 6 {
+                code := ev & 0xFFFF
+                mods := (ev >> 16) & 0xFF
+                if code >= 32 && code <= 126 && (mods & (pcore.MOD_CMD | pcore.MOD_CTRL | pcore.MOD_ALT)) == 0 {
+                    $ch_s := ""
+                    ch_s.push_byte(code)
+                    if app.handle_text_input(&ch_s) { dirty = true }
+                } else if app.handle_key_down(code, mods) {
+                    dirty = true
+                }
+            }
+        }
+        if dirty || app.needs_full_redraw {
+            raster.reset_dirty()
+            app.render($&raster, $&fonts)
+            dy0 := raster.dirty_y0
+            dy1 := raster.dirty_y1
+            raster.present_rows_native(dy0, dy1)
+        } else {
+            plat.platform_sleep_ms(8)
+        }
+    }
+    reply := "theme=" + pcore.sel_s(app.theme.is_dark, "dark", "light") + ";cwd=" + app.active_cwd()
+    _ := plat.bootstrap_native_send(&reply)
+    << 0
+}
+
+fn main() {
+    if plat.platform_is_xuos() {
+        rc := run_xuos_native()
+        if rc != 0 { <<< rc }
+        <<
+    }
+
+    $cfg := plat.platform_load_config()
+    args := os.args()
+    $is_smoke := false
+    $is_headless := false
+    $open_prefs := false
+    $shot_path := ""
+    $diag_path := ""
+    $init_cmd := ""
+    $i := 1
+    while i < args.len {
+        a := args[i]
+        if a == "--version" || a == "-v" {
+            println("Prompt " + pcore.PROMPT_VERSION)
+            <<
+        }
+        if a == "--help" || a == "-h" {
+            print_help()
+            <<
+        }
+        if a == "--caps" {
+            print_caps_json()
+            <<
+        }
+        if a == "--smoke" {
+            is_smoke = true
+        } else if a == "--headless" {
+            is_headless = true
+        } else if a == "--prefs" {
+            open_prefs = true
+        } else if a == "--theme" && i + 1 < args.len {
+            ni := i + 1
+            cfg.theme_name = pcore.to_lower_ascii(&args[ni])
+            i += 1
+        } else if a == "--profile" && i + 1 < args.len {
+            ni := i + 1
+            _ := pcore.apply_profile_to_config($&cfg, &args[ni])
+            i += 1
+        } else if a == "--chrome" && i + 1 < args.len {
+            ni := i + 1
+            cfg.chrome_style = pcore.parse_chrome_style(&args[ni])
+            i += 1
+        } else if a == "--font-size" && i + 1 < args.len {
+            ni := i + 1
+            cfg.font_size = pcore.clamp_i(pcore.parse_int_def(&args[ni], cfg.font_size), 10, 36)
+            i += 1
+        } else if a == "--screenshot" && i + 1 < args.len {
+            ni := i + 1
+            shot_path = args[ni] + ""
+            is_headless = true
+            i += 1
+        } else if a == "--dump-diag-json" && i + 1 < args.len {
+            ni := i + 1
+            diag_path = args[ni] + ""
+            i += 1
+        } else if a == "--cmd" && i + 1 < args.len {
+            ni := i + 1
+            init_cmd = args[ni] + ""
+            i += 1
+        }
+        i += 1
+    }
+
+    if is_smoke || is_headless {
+        rc := run_headless_or_smoke(cfg, is_smoke, open_prefs, &shot_path, &diag_path, &init_cmd)
+        if rc != 0 { <<< rc }
+        <<
+    }
+
+    $fonts := prend.font_context_new(cfg.font_size, true)
+    $app := papp.app_new(pcore.DEF_WIN_W, pcore.DEF_WIN_H, cfg, plat.platform_initial_cwd())
+    app.prefs_open = open_prefs
+    $win := plat.host_desktop_window_empty()
+    title := "令台 Prompt"
+    if !plat.host_desktop_open($&win, &title, app.width, app.height) {
+        <<< 1
+    }
+    $raster := plat.sw_raster_new(app.width, app.height)
+    app.render($&raster, $&fonts)
+    plat.host_desktop_present($&win, $&raster)
+
+    $req_exit := false
+    while !req_exit && !app.request_exit {
+        evs := plat.host_desktop_poll_events($&win, $&req_exit)
+        $dirty := false
+        $off := 0
+        while off + 16 <= evs.len {
+            ek := read_ev_i32(&evs, off)
+            ex := read_ev_i32(&evs, off + 4)
+            ey := read_ev_i32(&evs, off + 8)
+            ev := read_ev_i32(&evs, off + 12)
+            off += 16
+            if ek == 2 {
+                if app.handle_pointer_down(ex, ey) { dirty = true }
+            } else if ek == 7 {
+                pi := app.active_pane_index()
+                if pi >= 0 && app.panes[pi].scroll_lines(ev) { dirty = true }
+            } else if ek == 6 {
+                code := ev & 0xFFFF
+                mods := (ev >> 16) & 0xFF
+                if app.handle_key_down(code, mods) { dirty = true }
+            } else if ek == 8 {
+                $nw := app.width
+                $nh := app.height
+                if plat.host_desktop_window_size(&win, $&nw, $&nh) {
+                    plat.set_fb_size(nw, nh)
+                    plat.set_fb_dpr(plat.host_desktop_pixel_scale(&win))
+                    app.layout(nw, nh, &fonts)
+                    app.needs_full_redraw = true
+                    dirty = true
+                }
+            } else if ek == 10 {
+                pi := app.active_pane_index()
+                if pi >= 0 {
+                    fseq := app.panes[pi].term.encode_focus(ev != 0)
+                    if fseq.len > 0 { _ := app.panes[pi].send_text(&fseq) }
+                    app.needs_full_redraw = true
+                    dirty = true
+                }
+            }
+        }
+        if win.pending_text.len > 0 {
+            for ti in 0:win.pending_text.len {
+                txt := win.pending_text[ti] + ""
+                if app.handle_text_input(&txt) { dirty = true }
+            }
+            win.pending_text = []string{}
+        }
+        if dirty || app.needs_full_redraw {
+            raster.reset_dirty()
+            app.render($&raster, $&fonts)
+            pi := app.active_pane_index()
+            if pi >= 0 {
+                t_str := app.panes[pi].term.osc.window_title + ""
+                plat.host_desktop_set_title($&win, &t_str)
+            }
+            dy0 := raster.dirty_y0
+            dy1 := raster.dirty_y1
+            plat.host_desktop_present_rows($&win, $&raster, dy0, dy1)
+        } else {
+            plat.platform_sleep_ms(8)
+        }
+    }
+    plat.host_desktop_close($&win)
+}
