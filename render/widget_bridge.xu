@@ -1,0 +1,625 @@
+@prompt/render
+
+pcore #prompt/core
+plat #prompt/platform
+#math
+#strings
+#ui/draw
+#ui/font
+#ui/layout
+#ui/widgets
+
+const XDF1_MAGIC = 826688600
+const XDF1_HEADER = 32
+
+pub struct WidgetRasterCache {
+    pub valid bool
+    pub w int
+    pub h int
+    pub last_xdf string
+    pub bg_rb draw.RasterBuffer
+    pub builtin_stack font.FontStack
+}
+
+fn try_init_builtin_stack() font.FontStack {
+    $bs := font.new_font_stack()
+    _ := bs.ensure_builtin_fallback(1) >>> (e) {
+        _ := e.msg()
+        << bs
+    }
+    << bs
+}
+
+fn try_empty_raster_buffer() draw.RasterBuffer {
+    << draw.new_raster_buffer(1, 1, draw.rgba(0, 0, 0, 0)) >>> (e) {
+        _ := e.msg()
+        << draw.RasterBuffer{width: 0, height: 0, pixels: []u8{}}
+    }
+}
+
+pub fn widget_raster_cache_new() WidgetRasterCache {
+    << WidgetRasterCache{
+        valid: false,
+        w: 0,
+        h: 0,
+        last_xdf: "",
+        bg_rb: try_empty_raster_buffer(),
+        builtin_stack: try_init_builtin_stack()
+    }
+}
+
+pub fn (c $&WidgetRasterCache) invalidate() {
+    c.valid = false
+}
+
+pub fn rgb_to_draw(rgb int) draw.Color {
+    << draw.rgb((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)
+}
+
+pub fn rgba_to_draw(rgb int, a int) draw.Color {
+    << draw.rgba((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, pcore.clamp_i(a, 0, 255))
+}
+
+fn rgb_luma(rgb int) int {
+    << (((rgb >> 16) & 255) * 3 + ((rgb >> 8) & 255) * 6 + (rgb & 255)) / 10
+}
+
+fn on_accent_color(accent_rgb int) draw.Color {
+    if rgb_luma(accent_rgb) > 165 {
+        << draw.rgb(17, 24, 39)
+    }
+    << draw.rgb(255, 255, 255)
+}
+
+fn apply_theme_palette(c $&widgets.ControlStyle, th &pcore.TermTheme, is_input bool) {
+    ctrl_norm := pcore.blend_rgb(th.fg_rgb, th.elevated_bg, pcore.sel_i(th.is_dark, 20, 12))
+    ctrl_hov := pcore.blend_rgb(th.fg_rgb, th.elevated_bg, pcore.sel_i(th.is_dark, 36, 24))
+    ctrl_press := pcore.blend_rgb(th.canvas_bg, th.elevated_bg, pcore.sel_i(th.is_dark, 180, 150))
+    ctrl_dis := pcore.blend_rgb(th.canvas_bg, th.elevated_bg, 128)
+    ctrl_bdr := pcore.blend_rgb(th.fg_rgb, th.border_rgb, pcore.sel_i(th.is_dark, 40, 26))
+    focus_rgb := pcore.blend_rgb(0xFFFFFF, th.accent_rgb, 68)
+    c.palette.normal = rgb_to_draw(pcore.sel_i(is_input, th.canvas_bg, ctrl_norm))
+    c.palette.hovered = rgb_to_draw(pcore.sel_i(is_input, th.surface_bg, ctrl_hov))
+    c.palette.pressed = rgb_to_draw(ctrl_press)
+    c.palette.disabled = rgb_to_draw(ctrl_dis)
+    c.palette.foreground = rgb_to_draw(th.fg_rgb)
+    c.palette.muted = rgb_to_draw(th.muted_rgb)
+    c.palette.placeholder = rgb_to_draw(th.muted_rgb)
+    c.palette.accent = rgb_to_draw(th.accent_rgb)
+    c.palette.on_accent = on_accent_color(th.accent_rgb)
+    c.palette.selection = rgb_to_draw(th.accent_rgb)
+    c.palette.selection_text = on_accent_color(th.accent_rgb)
+    c.palette.focus = rgb_to_draw(focus_rgb)
+    c.palette.border = rgb_to_draw(ctrl_bdr)
+    c.palette.read_only = rgb_to_draw(th.canvas_bg)
+}
+
+pub fn theme_to_widget_styles(th &pcore.TermTheme) widgets.Styles {
+    $st := widgets.dark_styles()
+    if !th.is_dark { st = widgets.light_styles() }
+    st.background = rgb_to_draw(th.elevated_bg)
+    st.font = widgets.font_style(12.5)
+
+    apply_theme_palette($&st.button, th, false)
+    apply_theme_palette($&st.checkbox, th, false)
+    apply_theme_palette($&st.input, th, true)
+    apply_theme_palette($&st.text_area, th, true)
+    apply_theme_palette($&st.progress, th, false)
+    apply_theme_palette($&st.scroll, th, false)
+
+    st.button.font = widgets.font_style(12.0)
+    st.button.min_height = 28.0
+    st.button.min_width = 44.0
+    st.button.radius = 7.0
+    st.button.padding = layout.Insets{left: 10.0, top: 4.0, right: 10.0, bottom: 4.0}
+    st.button.icon_size = 13.5
+    st.button.gap = 5.0
+    st.button.focus_width = 1.5
+
+    st.checkbox.font = widgets.font_style(12.0)
+    st.checkbox.min_height = 26.0
+    st.checkbox.min_width = 40.0
+    st.checkbox.indicator_size = 18.0
+    st.checkbox.gap = 7.0
+    st.checkbox.padding = layout.Insets{left: 2.0, top: 3.0, right: 4.0, bottom: 3.0}
+    st.checkbox.palette.border = rgb_to_draw(pcore.blend_rgb(th.fg_rgb, th.border_rgb, pcore.sel_i(th.is_dark, 54, 34)))
+
+    st.input.font = widgets.font_style(12.5)
+    st.input.min_height = 30.0
+    st.input.radius = 7.0
+    st.input.padding = layout.Insets{left: 10.0, top: 5.0, right: 10.0, bottom: 5.0}
+    st.input.focus_width = 1.5
+
+    st.text_area.font = widgets.font_style(12.0)
+    st.text_area.radius = 7.0
+    st.text_area.padding = layout.Insets{left: 10.0, top: 6.0, right: 10.0, bottom: 6.0}
+
+    st.progress.min_width = 80.0
+    st.progress.min_height = 8.0
+    st.progress.border_width = 1.0
+    st.progress.palette.normal = rgb_to_draw(pcore.blend_rgb(th.fg_rgb, th.surface_bg, pcore.sel_i(th.is_dark, 38, 28)))
+    st.progress.palette.border = rgb_to_draw(pcore.blend_rgb(th.fg_rgb, th.border_rgb, pcore.sel_i(th.is_dark, 46, 76)))
+
+    $hover := widgets.state_paint(widgets.STATE_HOVERED)
+    hover.unless = widgets.STATE_DISABLED | widgets.STATE_INVALID | widgets.STATE_READ_ONLY
+    hover.fields = widgets.PAINT_BORDER
+    hover.border = rgb_to_draw(pcore.blend_rgb(th.accent_rgb, th.border_rgb, 110))
+    $focus := widgets.state_paint(widgets.STATE_FOCUSED)
+    focus.unless = widgets.STATE_DISABLED | widgets.STATE_INVALID
+    focus.fields = widgets.PAINT_BORDER
+    focus.border = rgb_to_draw(th.accent_rgb)
+    st.button.states = [hover, focus]
+    st.input.states = [hover, focus]
+    st.text_area.states = [hover, focus]
+    << st
+}
+
+pub fn try_patch(s $&widgets.Screen, id int, p &widgets.ControlStylePatch) {
+    s.set_control_style_patch(id, p) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn patch_modal_card(s $&widgets.Screen, id int, th &pcore.TermTheme, radius f64) {
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_NORMAL | widgets.STYLE_PATCH_BORDER | widgets.STYLE_PATCH_BORDER_WIDTH | widgets.STYLE_PATCH_RADIUS
+    p.normal = rgb_to_draw(th.elevated_bg)
+    p.border = rgb_to_draw(th.border_rgb)
+    p.border_width = 1.0
+    p.radius = radius
+    try_patch(s, id, &p)
+}
+
+pub fn patch_group_card(s $&widgets.Screen, id int, th &pcore.TermTheme) {
+    bg := pcore.blend_rgb(th.surface_bg, th.elevated_bg, pcore.sel_i(th.is_dark, 165, 195))
+    bdr := pcore.blend_rgb(th.border_rgb, th.elevated_bg, pcore.sel_i(th.is_dark, 155, 175))
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_NORMAL | widgets.STYLE_PATCH_BORDER | widgets.STYLE_PATCH_BORDER_WIDTH | widgets.STYLE_PATCH_RADIUS
+    p.normal = rgb_to_draw(bg)
+    p.border = rgb_to_draw(bdr)
+    p.border_width = 1.0
+    p.radius = 9.0
+    try_patch(s, id, &p)
+}
+
+pub fn patch_header_bar_card(s $&widgets.Screen, id int, th &pcore.TermTheme) {
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_NORMAL | widgets.STYLE_PATCH_BORDER_WIDTH | widgets.STYLE_PATCH_RADIUS
+    p.normal = rgb_to_draw(th.surface_bg)
+    p.border_width = 0.0
+    p.radius = 11.0
+    try_patch(s, id, &p)
+}
+
+pub fn patch_hairline_divider(s $&widgets.Screen, id int, th &pcore.TermTheme) {
+    bdr := pcore.blend_rgb(th.border_rgb, th.elevated_bg, 165)
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_BORDER | widgets.STYLE_PATCH_BORDER_WIDTH | widgets.STYLE_PATCH_PADDING
+    p.border = rgb_to_draw(bdr)
+    p.border_width = 1.0
+    p.padding = layout.Insets{left: 0.0, top: 0.0, right: 0.0, bottom: 0.0}
+    try_patch(s, id, &p)
+}
+
+pub fn patch_swatch_btn(s $&widgets.Screen, id int, rgb int, selected bool, th &pcore.TermTheme) {
+    fcol := pcore.sel_i(rgb_luma(rgb) > 135, 0x111827, 0xFFFFFF)
+    bdr := pcore.sel_i(selected, th.accent_rgb, pcore.blend_rgb(th.fg_rgb, th.border_rgb, pcore.sel_i(th.is_dark, 40, 28)))
+    hov := pcore.blend_rgb(0xFFFFFF, rgb, 24)
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_NORMAL | widgets.STYLE_PATCH_HOVERED | widgets.STYLE_PATCH_PRESSED |
+               widgets.STYLE_PATCH_FOREGROUND | widgets.STYLE_PATCH_BORDER | widgets.STYLE_PATCH_BORDER_WIDTH |
+               widgets.STYLE_PATCH_RADIUS | widgets.STYLE_PATCH_PADDING | widgets.STYLE_PATCH_MIN_SIZE |
+               widgets.STYLE_PATCH_FONT_SIZE | widgets.STYLE_PATCH_FONT_WEIGHT
+    p.normal = rgb_to_draw(rgb)
+    p.hovered = rgb_to_draw(hov)
+    p.pressed = rgb_to_draw(rgb)
+    p.foreground = rgb_to_draw(fcol)
+    p.border = rgb_to_draw(bdr)
+    p.border_width = f64(pcore.sel_i(selected, 2, 1))
+    p.radius = 6.0
+    p.padding = layout.Insets{left: 2.0, top: 2.0, right: 2.0, bottom: 2.0}
+    p.min_width = 24.0
+    p.min_height = 24.0
+    p.font_size = 10.5
+    p.font_weight = pcore.sel_i(selected, 700, 500)
+    $sel_rule := widgets.state_paint(widgets.STATE_SELECTED)
+    sel_rule.fields = widgets.PAINT_BACKGROUND | widgets.PAINT_FOREGROUND | widgets.PAINT_BORDER | widgets.PAINT_BORDER_WIDTH
+    sel_rule.background = rgb_to_draw(rgb)
+    sel_rule.foreground = rgb_to_draw(fcol)
+    sel_rule.border = rgb_to_draw(th.accent_rgb)
+    sel_rule.border_width = 2.0
+    _ := p.add_state(&sel_rule) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    try_patch(s, id, &p)
+}
+
+pub fn patch_icon_ghost_btn(s $&widgets.Screen, id int, th &pcore.TermTheme) {
+    hov := pcore.blend_rgb(th.fg_rgb, th.elevated_bg, pcore.sel_i(th.is_dark, 30, 20))
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_NORMAL | widgets.STYLE_PATCH_HOVERED | widgets.STYLE_PATCH_PRESSED |
+               widgets.STYLE_PATCH_FOREGROUND | widgets.STYLE_PATCH_BORDER | widgets.STYLE_PATCH_BORDER_WIDTH |
+               widgets.STYLE_PATCH_RADIUS | widgets.STYLE_PATCH_PADDING | widgets.STYLE_PATCH_MIN_SIZE |
+               widgets.STYLE_PATCH_ICON | widgets.STYLE_PATCH_ALIGN
+    p.normal = draw.rgba(0, 0, 0, 0)
+    p.hovered = rgb_to_draw(hov)
+    p.pressed = rgb_to_draw(th.canvas_bg)
+    p.foreground = rgb_to_draw(th.muted_rgb)
+    p.border = draw.rgba(0, 0, 0, 0)
+    p.border_width = 0.0
+    p.radius = 6.0
+    p.padding = layout.Insets{left: 0.0, top: 0.0, right: 0.0, bottom: 0.0}
+    p.min_width = 26.0
+    p.min_height = 26.0
+    p.icon_size = 14.0
+    p.icon_placement = widgets.ICON_LEADING
+    p.align_x = 0.5
+    p.align_y = 0.5
+    try_patch(s, id, &p)
+}
+
+pub fn patch_label_style(s $&widgets.Screen, id int, weight int, rgb int, align_x f64) {
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_FONT_WEIGHT | widgets.STYLE_PATCH_FOREGROUND | widgets.STYLE_PATCH_ALIGN
+    p.font_weight = weight
+    p.foreground = rgb_to_draw(rgb)
+    p.align_x = align_x
+    p.align_y = 0.5
+    try_patch(s, id, &p)
+}
+
+pub fn patch_badge_accent(s $&widgets.Screen, id int, th &pcore.TermTheme, highlight bool) {
+    bg := pcore.sel_i(highlight, pcore.blend_rgb(th.accent_rgb, th.elevated_bg, pcore.sel_i(th.is_dark, 48, 28)), th.canvas_bg)
+    bdr := pcore.sel_i(highlight, th.accent_rgb, th.border_rgb)
+    fg := pcore.sel_i(highlight, th.fg_rgb, th.muted_rgb)
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_NORMAL | widgets.STYLE_PATCH_FOREGROUND | widgets.STYLE_PATCH_ACCENT |
+               widgets.STYLE_PATCH_BORDER | widgets.STYLE_PATCH_BORDER_WIDTH | widgets.STYLE_PATCH_RADIUS |
+               widgets.STYLE_PATCH_PADDING | widgets.STYLE_PATCH_FONT_SIZE | widgets.STYLE_PATCH_FONT_WEIGHT |
+               widgets.STYLE_PATCH_MIN_SIZE | widgets.STYLE_PATCH_ALIGN
+    p.normal = rgb_to_draw(bg)
+    p.foreground = rgb_to_draw(fg)
+    p.accent = rgb_to_draw(pcore.sel_i(highlight, th.accent_rgb, th.muted_rgb))
+    p.border = rgb_to_draw(bdr)
+    p.border_width = 1.0
+    p.radius = 6.0
+    p.padding = layout.Insets{left: 9.0, top: 2.0, right: 8.0, bottom: 2.0}
+    p.font_size = 11.0
+    p.font_weight = 600
+    p.min_width = 40.0
+    p.min_height = 24.0
+    p.align_x = 0.0
+    p.align_y = 0.5
+    try_patch(s, id, &p)
+}
+
+pub fn patch_footer_path_card(s $&widgets.Screen, id int, th &pcore.TermTheme) {
+    $p := widgets.control_style_patch()
+    p.fields = widgets.STYLE_PATCH_NORMAL | widgets.STYLE_PATCH_BORDER | widgets.STYLE_PATCH_BORDER_WIDTH | widgets.STYLE_PATCH_RADIUS
+    p.normal = rgb_to_draw(th.canvas_bg)
+    p.border = rgb_to_draw(pcore.blend_rgb(th.border_rgb, th.elevated_bg, 180))
+    p.border_width = 1.0
+    p.radius = 6.0
+    try_patch(s, id, &p)
+}
+
+fn rd_u32(data &string, off int) int {
+    $v := 0
+    for i in 0:4 {
+        v = v | ((data[off + i] & 255) << (i * 8))
+    }
+    << v
+}
+
+fn rd_u64(data &string, off int) int {
+    << rd_u32(data, off) | (rd_u32(data, off + 4) << 32)
+}
+
+fn rd_f64(data &string, off int) f64 {
+    bits := rd_u64(data, off)
+    if ((bits >> 52) & 2047) == 2047 { << 0.0 }
+    if (bits & 9223372036854775807) == 0 { << 0.0 }
+    << math.float64_from_bits(bits)
+}
+
+fn wr_u32_bb(bb $&strings.ByteBuilder, val int) {
+    for i in 0:4 {
+        bb.write_byte((val >> (i * 8)) & 255)
+    }
+}
+
+fn measure_builtin_width(stack &font.FontStack, txt &string, px_size f64) f64 {
+    $total := 0.0
+    $pos := 0
+    while pos < txt.len {
+        $step := 1
+        cp := pcore.utf8_decode_at(txt, pos, $&step)
+        if step <= 0 { <- }
+        pos += step
+        g := stack.resolve(cp) >>> (e) {
+            _ := e.msg()
+            total += px_size * 0.5
+            ->
+        }
+        adv := stack.advance_px(g, px_size) >>> (e) {
+            _ := e.msg()
+            << px_size * 0.5
+        }
+        total += adv
+    }
+    << total
+}
+
+struct XdfTextState {
+    tx f64
+    ty f64
+    sx f64
+    sy f64
+    alpha f64
+    cx0 f64
+    cy0 f64
+    cx1 f64
+    cy1 f64
+    saw_path bool
+}
+
+fn clone_xdf_state(st &XdfTextState) XdfTextState {
+    << XdfTextState{
+        tx: st.tx, ty: st.ty, sx: st.sx, sy: st.sy,
+        alpha: st.alpha,
+        cx0: st.cx0, cy0: st.cy0, cx1: st.cx1, cy1: st.cy1,
+        saw_path: st.saw_path
+    }
+}
+
+fn clamp_f64(v f64, lo f64, hi f64) f64 {
+    if v < lo { << lo }
+    if v > hi { << hi }
+    << v
+}
+
+fn filter_xdf_without_text(xdf &string) string {
+    $bg_body := strings.new_byte_builder(xdf.len)
+    $bg_count := 0
+    $cursor := XDF1_HEADER
+    while cursor + 8 <= xdf.len {
+        op := rd_u32(xdf, cursor) & 65535
+        rec_size := rd_u32(xdf, cursor + 4)
+        if rec_size < 8 || cursor + rec_size > xdf.len { <- }
+        if op != 1 && op != 18 {
+            rec := (*xdf)[cursor : (cursor + rec_size)]
+            bg_body.write_str(rec)
+            bg_count += 1
+        }
+        cursor += rec_size
+    }
+    body_s := bg_body.to_string()
+    total_bg := XDF1_HEADER + body_s.len
+    $bg_hdr := strings.new_byte_builder(XDF1_HEADER)
+    hdr0 := (*xdf)[0:8]
+    bg_hdr.write_str(hdr0)
+    wr_u32_bb($&bg_hdr, total_bg)
+    wr_u32_bb($&bg_hdr, bg_count)
+    hdr1 := (*xdf)[16:32]
+    bg_hdr.write_str(hdr1)
+    << bg_hdr.to_string() + body_s
+}
+
+fn composite_rb_to_raster(rb &draw.RasterBuffer, raster $&plat.SwRaster, ox int, oy int, card_alpha int) {
+    if rb.width <= 0 || rb.height <= 0 { << }
+    x0 := pcore.max_i(0, -ox)
+    y0 := pcore.max_i(0, -oy)
+    x1 := pcore.min_i(rb.width, raster.width - ox)
+    y1 := pcore.min_i(rb.height, raster.height - oy)
+    if x0 >= x1 || y0 >= y1 { << }
+    raster.mark_dirty_rows(oy + y0, oy + y1)
+    ca := pcore.clamp_i(card_alpha, 0, 255)
+    $py := y0
+    while py < y1 {
+        row_off := py * rb.width
+        dy := oy + py
+        $px := x0
+        while px < x1 {
+            off := (row_off + px) * 4
+            sa := int(rb.pixels[off + 3])
+            if sa > 0 {
+                $eff_a := sa
+                if ca < 255 {
+                    eff_a = (sa * ca + 127) / 255
+                }
+                if eff_a > 0 {
+                    r := int(rb.pixels[off])
+                    g := int(rb.pixels[off + 1])
+                    b := int(rb.pixels[off + 2])
+                    raster.put_pixel_blend(ox + px, dy, (r << 16) | (g << 8) | b, eff_a)
+                }
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+fn render_xdf_text_record(
+    raster $&plat.SwRaster,
+    fonts $&FontContext,
+    bstack &font.FontStack,
+    st &XdfTextState,
+    ox int,
+    oy int,
+    x f64,
+    y f64,
+    sz f64,
+    rgba int,
+    txt &string
+) {
+    if txt.len == 0 || st.alpha <= 0.001 || (rgba & 255) == 0 { << }
+    $dev_x := x * st.sx + st.tx
+    $dev_y := y * st.sy + st.ty
+    sc := math.max(0.25, math.abs(st.sx))
+    px_size := math.max(4.0, sz * sc)
+
+    if !st.saw_path && dev_x > st.cx0 + 3.0 {
+        w_cjk := f64(fonts.ui_text_width(px_size, txt))
+        w_bi := measure_builtin_width(bstack, txt, px_size)
+        left_gap := dev_x - st.cx0
+        right_gap := st.cx1 - (dev_x + w_bi)
+        is_centered := left_gap > 8.0 && right_gap > 3.0 && math.abs(left_gap - right_gap) <= 24.0
+        if is_centered && math.abs(w_cjk - w_bi) > 0.5 {
+            dev_x = math.max(st.cx0 + 2.0, dev_x - 0.5 * (w_cjk - w_bi))
+        }
+    }
+
+    bi_lm := bstack.line_metrics(px_size) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    ui_lm := fonts.ui_stack.line_metrics(px_size) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    bi_h := bi_lm.ascent - bi_lm.descent
+    ui_h := ui_lm.ascent - ui_lm.descent
+    dev_y = dev_y + 0.5 * (bi_h - ui_h)
+
+    rgb := (rgba >> 8) & 0xFFFFFF
+    ta := pcore.clamp_i(int(math.round(f64(rgba & 255) * st.alpha)), 0, 255)
+    cx0 := ox + int(math.floor(st.cx0))
+    cy0 := oy + int(math.floor(st.cy0))
+    cx1 := ox + int(math.ceil(st.cx1))
+    cy1 := oy + int(math.ceil(st.cy1))
+    _ := fonts.draw_ui_text(
+        raster,
+        ox + int(math.round(dev_x)),
+        oy + int(math.round(dev_y)),
+        px_size,
+        rgb,
+        ta,
+        false,
+        txt,
+        cx0,
+        cy0,
+        cx1,
+        cy1
+    )
+}
+
+pub fn render_widget_screen(
+    s $&widgets.Screen,
+    cache $&WidgetRasterCache,
+    raster $&plat.SwRaster,
+    fonts $&FontContext,
+    ox int,
+    oy int,
+    card_alpha int
+) {
+    w := int(math.max(1.0, math.ceil(s.width())))
+    h := int(math.max(1.0, math.ceil(s.height())))
+    if s.is_dirty() || !cache.valid || cache.w != w || cache.h != h {
+        xdf := s.export_xdf() >>> (e) {
+            _ := e.msg()
+            <<
+        }
+        if xdf.len < XDF1_HEADER || rd_u32(&xdf, 0) != XDF1_MAGIC { << }
+        bg_xdf := filter_xdf_without_text(&xdf)
+        rb := draw.rasterize_xdf(&bg_xdf, w, h) >>> (e) {
+            _ := e.msg()
+            <<
+        }
+        cache.bg_rb = rb
+        cache.last_xdf = xdf
+        cache.w = w
+        cache.h = h
+        cache.valid = true
+    }
+
+    composite_rb_to_raster(&cache.bg_rb, raster, ox, oy, card_alpha)
+
+    xdf := &cache.last_xdf
+    $cur := XdfTextState{
+        tx: 0.0, ty: 0.0, sx: 1.0, sy: 1.0,
+        alpha: 1.0,
+        cx0: 0.0, cy0: 0.0, cx1: f64(w), cy1: f64(h),
+        saw_path: false
+    }
+    $stack := []XdfTextState{}
+    $cursor := XDF1_HEADER
+    while cursor + 8 <= xdf.len {
+        op := rd_u32(xdf, cursor) & 65535
+        rec_size := rd_u32(xdf, cursor + 4)
+        if rec_size < 8 || cursor + rec_size > xdf.len { <- }
+        p := cursor + 8
+        plen := rec_size - 8
+        if op == 6 {
+            stack.push(clone_xdf_state(&cur))
+            cur.saw_path = false
+        } else if op == 7 {
+            if stack.len > 0 {
+                pop_idx := stack.len - 1
+                prev := clone_xdf_state(&stack[pop_idx])
+                $trimmed := []XdfTextState{}
+                for si in 0:pop_idx { trimmed.push(clone_xdf_state(&stack[si])) }
+                stack = trimmed
+                cur = prev
+            }
+        } else if op == 8 {
+            cur.tx = 0.0
+            cur.ty = 0.0
+            cur.sx = 1.0
+            cur.sy = 1.0
+        } else if op == 9 && plen == 16 {
+            dx := rd_f64(xdf, p)
+            dy := rd_f64(xdf, p + 8)
+            cur.tx += dx * cur.sx
+            cur.ty += dy * cur.sy
+        } else if op == 11 && plen == 16 {
+            kx := rd_f64(xdf, p)
+            ky := rd_f64(xdf, p + 8)
+            cur.sx *= kx
+            cur.sy *= ky
+        } else if op == 12 && plen == 32 {
+            x := rd_f64(xdf, p)
+            y := rd_f64(xdf, p + 8)
+            cw := rd_f64(xdf, p + 16)
+            ch := rd_f64(xdf, p + 24)
+            qx0 := x * cur.sx + cur.tx
+            qy0 := y * cur.sy + cur.ty
+            qx1 := (x + cw) * cur.sx + cur.tx
+            qy1 := (y + ch) * cur.sy + cur.ty
+            cur.cx0 = math.max(cur.cx0, math.min(qx0, qx1))
+            cur.cy0 = math.max(cur.cy0, math.min(qy0, qy1))
+            cur.cx1 = math.min(cur.cx1, math.max(qx0, qx1))
+            cur.cy1 = math.min(cur.cy1, math.max(qy0, qy1))
+            cur.saw_path = false
+        } else if op == 24 {
+            cur.saw_path = true
+        } else if op == 26 && plen == 40 {
+            x := rd_f64(xdf, p)
+            y := rd_f64(xdf, p + 8)
+            cw := rd_f64(xdf, p + 16)
+            ch := rd_f64(xdf, p + 24)
+            qx0 := x * cur.sx + cur.tx
+            qy0 := y * cur.sy + cur.ty
+            qx1 := (x + cw) * cur.sx + cur.tx
+            qy1 := (y + ch) * cur.sy + cur.ty
+            cur.cx0 = math.max(cur.cx0, math.min(qx0, qx1))
+            cur.cy0 = math.max(cur.cy0, math.min(qy0, qy1))
+            cur.cx1 = math.min(cur.cx1, math.max(qx0, qx1))
+            cur.cy1 = math.min(cur.cy1, math.max(qy0, qy1))
+            cur.saw_path = false
+        } else if op == 28 && plen == 8 {
+            a := rd_f64(xdf, p)
+            cur.alpha = clamp_f64(cur.alpha * a, 0.0, 1.0)
+        } else if op == 18 && plen >= 28 {
+            x := rd_f64(xdf, p)
+            y := rd_f64(xdf, p + 8)
+            sz := rd_f64(xdf, p + 16)
+            rgba := rd_u32(xdf, p + 24)
+            txt := (*xdf)[(p + 28) : (cursor + rec_size)]
+            render_xdf_text_record(raster, fonts, &cache.builtin_stack, &cur, ox, oy, x, y, sz, rgba, &txt)
+        }
+        cursor += rec_size
+    }
+}

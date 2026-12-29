@@ -27,6 +27,13 @@ pub struct ShellEnv {
     pub func_bodies []string
     pub history_log []string
     pub pos_args []string
+    pub startup_output string
+    pub show_welcome bool
+    pub allow_pty_handoff bool
+    pub pending_pty_active bool
+    pub pending_pty_prog string
+    pub pending_pty_args []string
+    pub pending_pty_env []string
 }
 
 pub fn shell_env_new(initial_cwd string) ShellEnv {
@@ -49,19 +56,16 @@ pub fn shell_env_new(initial_cwd string) ShellEnv {
         func_names: []string{},
         func_bodies: []string{},
         history_log: []string{},
-        pos_args: []string{}
+        pos_args: []string{},
+        startup_output: "",
+        show_welcome: true,
+        allow_pty_handoff: false,
+        pending_pty_active: false,
+        pending_pty_prog: "",
+        pending_pty_args: []string{},
+        pending_pty_env: []string{}
     }
-    if plat.platform_is_hosted() {
-        home := os.getenv("HOME")
-        if home.len > 0 {
-            rc_path := home + "/.xushrc"
-            sentinel := "__NO_XUSHRC__"
-            rc_text := plat.try_read(rc_path, sentinel + "")
-            if rc_text != sentinel && rc_text.len > 0 {
-                _ := e.eval_line(&rc_text, false)
-            }
-        }
-    }
+    load_xush_startup_rc($&e)
     << e
 }
 
@@ -164,36 +168,10 @@ pub fn (e &ShellEnv) is_known_command(name &string) bool {
     << shell_look_path(name, &path_env).len > 0
 }
 
-// Render semantic OSC 7 + OSC 133;A...OSC 133;B prompt string.
-pub fn (e &ShellEnv) format_prompt(semantic bool) string {
-    esc := pcore.esc()
-    bel := pcore.bel()
-    $out := ""
-    if semantic {
-        out = out + esc + "]7;file://localhost" + e.cwd + bel
-        out = out + esc + "]0;令台 Prompt — " + e.cwd + bel
-        out = out + esc + "]133;A" + bel
-    }
-    badge := pcore.sel_s(e.last_exit == 0, esc + "[1;38;2;16;185;129m●" + esc + "[0m", esc + "[1;38;2;244;63;94m✖" + esc + "[0m")
-    $disp_cwd := e.cwd + ""
-    home := e.get_var(&"HOME")
-    if home.len > 1 && pcore.starts_with(&disp_cwd, home + "") {
-        rest := disp_cwd[home.len : disp_cwd.len]
-        if rest.len == 0 || (rest[0] & 255) == 47 {
-            disp_cwd = "~" + rest
-        }
-    }
-    out = out + badge + " " + esc + "[1;38;2;225;29;72mxush" + esc + "[0m:" + esc + "[1;38;2;56;189;248m" + disp_cwd + esc + "[0m " + esc + "[38;2;148;163;184m❯" + esc + "[0m "
-    if semantic {
-        out = out + esc + "]133;B" + bel
-    }
-    << out
-}
-
 pub fn (e &ShellEnv) welcome_banner() string {
     esc := pcore.esc()
-    $b := esc + "[1;38;2;255;56;92m令台 Prompt" + esc + "[0m " + esc + "[38;2;148;163;184mv" + pcore.PROMPT_VERSION + " · DEC VT500 + SIMD + OSC 133 Semantic Terminal" + esc + "[0m\r\n"
-    b = b + esc + "[38;2;148;163;184m输入 " + esc + "[38;2;56;189;248mhelp" + esc + "[38;2;148;163;184m 查看管道/命令，按 " + esc + "[38;2;56;189;248mCmd+," + esc + "[38;2;148;163;184m / " + esc + "[38;2;56;189;248mCmd+Shift+P" + esc + "[38;2;148;163;184m 或输入 " + esc + "[38;2;56;189;248mui" + esc + "[38;2;148;163;184m 定制界面。" + esc + "[0m\r\n"
+    $b := esc + "[1;38;2;255;56;92m令台 Prompt" + esc + "[0m " + esc + "[38;2;148;163;184mv" + pcore.PROMPT_VERSION + "  ·  VT500 · SIMD · OSC 133" + esc + "[0m\r\n"
+    b = b + esc + "[38;2;148;163;184m输入 " + esc + "[38;2;56;189;248mhelp" + esc + "[38;2;148;163;184m 查看命令  ·  " + esc + "[38;2;56;189;248mui" + esc + "[38;2;148;163;184m 定制界面  ·  " + esc + "[38;2;56;189;248mCmd+Shift+P" + esc + "[38;2;148;163;184m 面板" + esc + "[0m\r\n"
     << b
 }
 
@@ -517,6 +495,50 @@ pub fn (e $&ShellEnv) eval_line(raw_line &string, crlf bool) ShellResult {
         aliased := e.expand_leading_alias(&stmt0)
         toks := tokenize_and_expand(e, &aliased)
         pipes := parse_pipelines(&toks)
+        if e.allow_pty_handoff && e.recursion_depth == 0 && stmts.len == 1 && pipes.len == 1 && !pipes[0].negated && pipes[0].next_op == CHAIN_END && pipes[0].stages.len == 1 {
+            sc := &pipes[0].stages[0]
+            if sc.redirs.len == 0 && sc.words.len > 0 {
+                $argv_h := []string{}
+                for wi in 0:sc.words.len {
+                    w := sc.words[wi]
+                    if sc.word_quoted[wi] {
+                        argv_h.push(w)
+                    } else {
+                        expanded := expand_glob_word(&e.cwd, &w)
+                        for gi in 0:expanded.len {
+                            argv_h.push(expanded[gi])
+                        }
+                    }
+                }
+                if argv_h.len > 0 {
+                    cmd_h := argv_h[0]
+                    if e.find_func(&cmd_h) < 0 && !is_shell_builtin_name(&cmd_h) {
+                        path_env_h := e.get_var(&"PATH")
+                        ext_prog_h := shell_look_path(&cmd_h, &path_env_h)
+                        if ext_prog_h.len > 0 {
+                            $pargs := []string{}
+                            for ai in 1:argv_h.len {
+                                pargs.push(argv_h[ai] + "")
+                            }
+                            $penv := []string{}
+                            for vi in 0:e.var_keys.len {
+                                if e.var_keys[vi] != "SHELL" {
+                                    penv.push(e.var_keys[vi] + "=" + e.var_vals[vi])
+                                }
+                            }
+                            for ai in 0:sc.assign_keys.len {
+                                penv.push(sc.assign_keys[ai] + "=" + sc.assign_vals[ai])
+                            }
+                            e.pending_pty_active = true
+                            e.pending_pty_prog = ext_prog_h
+                            e.pending_pty_args = pargs
+                            e.pending_pty_env = penv
+                            << ShellResult{output: "", exit_code: 0, should_exit: false}
+                        }
+                    }
+                }
+            }
+        }
         $pi := 0
         $skip_mode := CHAIN_END
         while pi < pipes.len {

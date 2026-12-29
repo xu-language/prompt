@@ -112,10 +112,18 @@ pub fn resolve_color_rgb(c int, default_rgb int, theme &pcore.TermTheme, bold_br
     << pcore.ansi256_to_rgb(idx, theme)
 }
 
-pub fn resolve_cell_colors(cell &Cell, theme &pcore.TermTheme, out_fg $&int, out_bg $&int, out_ul $&int) {
+pub fn resolve_cell_colors(
+    cell &Cell,
+    theme &pcore.TermTheme,
+    default_bg int,
+    bold_brighten bool,
+    out_fg $&int,
+    out_bg $&int,
+    out_ul $&int
+) {
     is_bold := (cell.attrs & ATTR_BOLD) != 0
-    $fg := resolve_color_rgb(cell.fg, theme.fg_rgb, theme, is_bold)
-    $bg := resolve_color_rgb(cell.bg, theme.canvas_bg, theme, false)
+    $fg := resolve_color_rgb(cell.fg, theme.fg_rgb, theme, is_bold && bold_brighten)
+    $bg := resolve_color_rgb(cell.bg, default_bg, theme, false)
     if (cell.attrs & ATTR_INVERSE) != 0 {
         tmp := fg
         fg = bg
@@ -222,19 +230,9 @@ pub fn (r &ScrollbackRing) physical_index(logical_idx int) int {
 }
 
 pub fn row_clone(src &TermRow) TermRow {
-    $cells := []Cell{}
-    cells.reserve(src.cells.len)
-    for i in 0:src.cells.len {
-        cells.push(src.cells[i])
-    }
-    << TermRow{
-        cells: cells,
-        dirty: src.dirty,
-        wrapped: src.wrapped,
-        mark_kind: src.mark_kind,
-        mark_exit: src.mark_exit,
-        mark_dur_ms: src.mark_dur_ms
-    }
+    $out := TermRow{cells: []Cell{}, dirty: false, wrapped: false, mark_kind: MARK_NONE, mark_exit: 0, mark_dur_ms: 0}
+    row_copy_into($&out, src)
+    << out
 }
 
 pub fn row_copy_into(dst $&TermRow, src &TermRow) {
@@ -308,4 +306,24 @@ pub fn (r $&ScrollbackRing) pop_newest(out_row $&TermRow) bool {
         r.head = 0
     }
     << true
+}
+
+// Resize scrollback ring capacity at runtime, preserving the newest min(count, new_cap) rows.
+pub fn (r $&ScrollbackRing) resize_cap(new_cap int) {
+    nc := pcore.clamp_i(new_cap, 32, 100000)
+    if nc == r.cap { << }
+    keep := pcore.min_i(r.count, nc)
+    start := r.count - keep
+    $fresh := []TermRow{}
+    fresh.reserve(keep)
+    for i in 0:keep {
+        pidx := r.physical_index(start + i)
+        if pidx >= 0 {
+            fresh.push(row_clone(&r.slots[pidx]))
+        }
+    }
+    r.cap = nc
+    r.head = 0
+    r.count = fresh.len
+    r.slots = fresh
 }

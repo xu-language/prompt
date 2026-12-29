@@ -1,0 +1,764 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+prend #prompt/render
+#math
+#time
+#ui
+#ui/draw
+#ui/widgets
+
+pub const PREF_W = 760
+pub const PREF_H = 548
+
+pub struct PrefsWidgetHost {
+    pub built bool
+    pub w int
+    pub h int
+    pub locale int
+    pub theme_sig string
+    pub prof_count int
+    pub last_cursor int
+    pub screen widgets.Screen
+    pub cache prend.WidgetRasterCache
+    // Shared chrome
+    pub card_root int
+    pub card_hdr int
+    pub ic_hdr int
+    pub lbl_title int
+    pub btn_close int
+    pub tabs_nav int
+    pub card_cfg_path int
+    pub lbl_cfg_path int
+    pub btn_copy_path int
+    pub btn_save int
+    pub grp_tab0 int
+    pub grp_tab1 int
+    pub grp_tab2 int
+    pub grp_tab3 int
+    pub grp_tab4 int
+    // Tab 0 (General)
+    pub seg_shell int
+    pub btn_respawn int
+    pub seg_locale int
+    pub seg_scrollbar int
+    pub sel_scrollback int
+    pub seg_osc52 int
+    pub seg_opt_meta int
+    pub sw_blink int
+    pub sw_copy_sel int
+    pub sw_vbell int
+    pub sw_bold_bright int
+    pub sw_paste_confirm int
+    pub sw_paste_san int
+    pub sw_auto_close int
+    pub sw_timestamps int
+    pub sw_zle_hl int
+    pub sw_zle_sug int
+    pub sw_welcome int
+    // Tab 1 (Appearance)
+    pub seg_chrome int
+    pub seg_tabbar int
+    pub sw_pin int
+    pub sw_magnet int
+    pub seg_snap int
+    pub sl_opacity int
+    pub bdg_opacity int
+    pub sl_dim int
+    pub bdg_dim int
+    pub sel_font int
+    pub st_font_size int
+    pub btn_typo_reset int
+    pub st_line_h int
+    pub st_cell_w int
+    pub st_pad int
+    pub seg_cursor int
+    pub st_gap int
+    pub sw_gutter int
+    pub sw_statusbar int
+    // Tab 2 (Profiles)
+    pub lst_profiles int
+    pub btn_prof_new int
+    pub btn_prof_del int
+    pub lbl_prof_name int
+    pub bdg_prof_active int
+    pub lbl_prof_kv []int
+    pub sel_prof_theme int
+    pub seg_prof_chrome int
+    pub st_prof_font int
+    pub seg_prof_cursor int
+    pub btn_prof_sync int
+    pub btn_prof_apply int
+    // Tab 3 (Colors)
+    pub btn_themes []int
+    pub btn_core_slots []int
+    pub btn_ansi_slots []int
+    pub lbl_hex_hdr int
+    pub btn_hex_preview int
+    pub inp_hex int
+    pub btn_hex_apply int
+    pub btn_hex_reset_slot int
+    pub btn_hex_reset_all int
+    // Tab 4 (Keys)
+    pub seg_key_page int
+    pub btn_keys_reset int
+    pub lbl_key_rows []int
+    pub btn_key_rows []int
+}
+
+pub fn make_hostless_screen(w f64, h f64) widgets.Screen {
+    cw := math.max(16.0, w)
+    ch := math.max(16.0, h)
+    << widgets.hostless_screen(cw, ch) >>> (e) {
+        println("prompt: hostless_screen error: " + e.msg())
+        <<< 1
+    }
+}
+
+pub fn w_dispatch(s $&widgets.Screen, ev &ui.InputEvent) []widgets.Action {
+    << s.dispatch(ev) >>> (e) {
+        _ := e.msg()
+        << []widgets.Action{}
+    }
+}
+
+pub fn w_hit(s $&widgets.Screen, x f64, y f64) int {
+    << s.hit_test(x, y) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_advance(s $&widgets.Screen, now time.Instant) {
+    _ := s.advance(now) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_card(s $&widgets.Screen) int {
+    << s.card() >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_group(s $&widgets.Screen) int {
+    << s.group() >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_icon(s $&widgets.Screen, icon_id int, sz f64) int {
+    << s.icon(icon_id, sz) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_btn(s $&widgets.Screen, label string) int {
+    << s.button(label) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_vbtn(s $&widgets.Screen, icon_id int, label string) int {
+    << s.vector_icon_button(icon_id, label) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_tabs(s $&widgets.Screen, opts &[]string, sel int) int {
+    << s.tabs(opts, sel) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_segmented(s $&widgets.Screen, opts &[]string, sel int) int {
+    << s.segmented(opts, sel) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_divider(s $&widgets.Screen) int {
+    << s.divider(widgets.AXIS_HORIZONTAL) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_select(s $&widgets.Screen, opts &[]string, sel int) int {
+    << s.select_box(opts, sel) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_list(s $&widgets.Screen, opts &[]string, sel int) int {
+    << s.list_box(opts, sel) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_switch(s $&widgets.Screen, label string, on bool) int {
+    << s.switch_control(label, on) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_slider(s $&widgets.Screen, mn f64, mx f64, val f64) int {
+    << s.slider(mn, mx, val) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_stepper(s $&widgets.Screen, mn f64, mx f64, step f64, val f64) int {
+    << s.stepper(mn, mx, step, val) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_badge(s $&widgets.Screen, label string) int {
+    << s.badge(label) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn w_input(s $&widgets.Screen, val string) int {
+    << s.input(val) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+}
+
+pub fn prefs_widget_host_empty() PrefsWidgetHost {
+    << PrefsWidgetHost{
+        built: false, w: 0, h: 0, locale: -1, theme_sig: "", prof_count: -1, last_cursor: pcore.CUR_ARROW,
+        screen: make_hostless_screen(16.0, 16.0),
+        cache: prend.widget_raster_cache_new(),
+        card_root: 0, card_hdr: 0, ic_hdr: 0, lbl_title: 0, btn_close: 0, tabs_nav: 0,
+        card_cfg_path: 0, lbl_cfg_path: 0, btn_copy_path: 0, btn_save: 0,
+        grp_tab0: 0, grp_tab1: 0, grp_tab2: 0, grp_tab3: 0, grp_tab4: 0,
+        seg_shell: 0, btn_respawn: 0, seg_locale: 0, seg_scrollbar: 0, sel_scrollback: 0, seg_osc52: 0, seg_opt_meta: 0,
+        sw_blink: 0, sw_copy_sel: 0, sw_vbell: 0, sw_bold_bright: 0, sw_paste_confirm: 0, sw_paste_san: 0,
+        sw_auto_close: 0, sw_timestamps: 0, sw_zle_hl: 0, sw_zle_sug: 0, sw_welcome: 0,
+        seg_chrome: 0, seg_tabbar: 0, sw_pin: 0, sw_magnet: 0, seg_snap: 0,
+        sl_opacity: 0, bdg_opacity: 0, sl_dim: 0, bdg_dim: 0,
+        sel_font: 0, st_font_size: 0, btn_typo_reset: 0, st_line_h: 0, st_cell_w: 0, st_pad: 0,
+        seg_cursor: 0, st_gap: 0, sw_gutter: 0, sw_statusbar: 0,
+        lst_profiles: 0, btn_prof_new: 0, btn_prof_del: 0, lbl_prof_name: 0, bdg_prof_active: 0,
+        lbl_prof_kv: []int{}, sel_prof_theme: 0, seg_prof_chrome: 0, st_prof_font: 0,
+        seg_prof_cursor: 0, btn_prof_sync: 0, btn_prof_apply: 0,
+        btn_themes: []int{}, btn_core_slots: []int{}, btn_ansi_slots: []int{},
+        lbl_hex_hdr: 0, btn_hex_preview: 0, inp_hex: 0, btn_hex_apply: 0, btn_hex_reset_slot: 0, btn_hex_reset_all: 0,
+        seg_key_page: 0, btn_keys_reset: 0, lbl_key_rows: []int{}, btn_key_rows: []int{}
+    }
+}
+
+pub fn make_widget_input_event(kind int, lx int, ly int, dx f64, dy f64, button int, buttons int, mods int) ui.InputEvent {
+    << ui.InputEvent{
+        kind: kind, window_id: 1, canvas_id: 1, generation: 1,
+        x: f64(lx), y: f64(ly), dx: dx, dy: dy,
+        button: button, buttons: buttons, modifiers: mods,
+        key: 0, scan: 0, repeat: 0, click_count: 1,
+        time_ns: time.instant().nanoseconds()
+    }
+}
+
+pub fn widget_theme_sig(th &pcore.TermTheme) string {
+    << str(th.is_dark) + ":" + str(th.canvas_bg) + ":" + str(th.surface_bg) + ":" + str(th.elevated_bg) + ":" + str(th.fg_rgb) + ":" + str(th.accent_rgb) + ":" + str(th.border_rgb)
+}
+
+pub fn w_place(s $&widgets.Screen, id int, parent int, x f64, y f64, w f64, h f64) {
+    if parent > 0 {
+        s.set_parent(id, parent) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    }
+    s.place(id, x, y, w, h) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_label(s $&widgets.Screen, parent int, text string, sz f64, muted bool, weight int, rgb int, align_x f64, x f64, y f64, w f64, h f64) int {
+    id := s.label(text, sz, muted) >>> (e) {
+        _ := e.msg()
+        << 0
+    }
+    prend.patch_label_style(s, id, weight, rgb, align_x)
+    w_place(s, id, parent, x, y, w, h)
+    << id
+}
+
+pub fn w_set_text(s $&widgets.Screen, id int, txt string) {
+    if id <= 0 { << }
+    s.set_text(id, txt) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_set_val(s $&widgets.Screen, id int, txt string) {
+    if id <= 0 { << }
+    s.set_value(id, txt) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_set_toggle(s $&widgets.Screen, id int, on bool) {
+    if id <= 0 { << }
+    s.set_toggle_value(id, on) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_set_num(s $&widgets.Screen, id int, val f64) {
+    if id <= 0 { << }
+    s.set_number_value(id, val) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_set_sel(s $&widgets.Screen, id int, idx int) {
+    if id <= 0 { << }
+    s.set_selected(id, idx) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_set_vis(s $&widgets.Screen, id int, vis bool) {
+    if id <= 0 { << }
+    s.set_visible(id, vis) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_set_enabled(s $&widgets.Screen, id int, en bool) {
+    if id <= 0 { << }
+    s.set_enabled(id, en) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn w_set_sel_btn(s $&widgets.Screen, id int, sel bool) {
+    if id <= 0 { << }
+    s.set_selected_button(id, sel) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+}
+
+pub fn shorten_display_tail(s &string, max_chars int) string {
+    if s.len <= max_chars { << *s + "" }
+    << "..." + (*s)[s.len - (max_chars - 3) : s.len]
+}
+
+fn prefs_locale_to_seg(loc int) int {
+    if loc == pi18n.LOCALE_ZH { << 0 }
+    if loc == pi18n.LOCALE_EN { << 1 }
+    << 2
+}
+
+fn prefs_snap_to_seg(snap int) int {
+    if snap == pcore.SNAP_TOP { << 1 }
+    if snap == pcore.SNAP_BOTTOM { << 2 }
+    if snap == pcore.SNAP_LEFT { << 3 }
+    if snap == pcore.SNAP_RIGHT { << 4 }
+    << 0
+}
+
+fn prefs_scrollback_to_idx(lines int) int {
+    if lines >= 50000 { << 2 }
+    if lines >= 10000 { << 1 }
+    << 0
+}
+
+fn prefs_osc52_to_idx(mode &string) int {
+    if *mode == "read-write" { << 2 }
+    if *mode == "write-only" { << 1 }
+    << 0
+}
+
+fn prefs_font_idx(app &PromptApp, fams &[]string) int {
+    cur := pcore.to_lower_ascii(&app.cfg.font_family)
+    for i in 0:fams.len {
+        if pcore.to_lower_ascii(&fams[i]) == cur { << i }
+    }
+    << 0
+}
+
+fn prefs_build_chrome(s $&widgets.Screen, h $&PrefsWidgetHost, app &PromptApp, pw int, ph int) {
+    th := &app.theme
+    loc := app.locale
+    fw := f64(pw)
+    fh := f64(ph)
+
+    h.card_root = w_card(s)
+    prend.patch_modal_card(s, h.card_root, th, 12.0)
+    w_place(s, h.card_root, 0, 0.0, 0.0, fw, fh)
+
+    h.card_hdr = w_card(s)
+    prend.patch_header_bar_card(s, h.card_hdr, th)
+    w_place(s, h.card_hdr, 0, 1.0, 1.0, fw - 2.0, 42.0)
+
+    h.ic_hdr = w_icon(s, draw.ICON_SETTINGS, 16.0)
+    s.set_icon_color(h.ic_hdr, prend.rgb_to_draw(th.accent_rgb)) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.ic_hdr, 0, 18.0, 13.0, 18.0, 18.0)
+
+    h.lbl_title = w_label(s, 0, pi18n.tr(loc, "prefs_title"), 14.0, false, 600, th.fg_rgb, 0.0, 42.0, 9.0, 420.0, 26.0)
+
+    h.btn_close = w_vbtn(s, draw.ICON_CLOSE, "")
+    prend.patch_icon_ghost_btn(s, h.btn_close, th)
+    w_place(s, h.btn_close, 0, fw - 40.0, 8.0, 28.0, 28.0)
+
+    tab_opts := [
+        pi18n.tr(loc, "tab_general"),
+        pi18n.tr(loc, "tab_appearance"),
+        pi18n.tr(loc, "tab_profiles"),
+        pi18n.tr(loc, "tab_colors"),
+        pi18n.tr(loc, "tab_keys")
+    ]
+    h.tabs_nav = w_tabs(s, &tab_opts, app.prefs_tab)
+    w_place(s, h.tabs_nav, 0, 20.0, 44.0, fw - 40.0, 34.0)
+
+    d_top := w_divider(s)
+    prend.patch_hairline_divider(s, d_top, th)
+    w_place(s, d_top, 0, 1.0, 81.0, fw - 2.0, 2.0)
+
+    d_bot := w_divider(s)
+    prend.patch_hairline_divider(s, d_bot, th)
+    w_place(s, d_bot, 0, 1.0, fh - 52.0, fw - 2.0, 2.0)
+
+    h.card_cfg_path = w_card(s)
+    prend.patch_footer_path_card(s, h.card_cfg_path, th)
+    w_place(s, h.card_cfg_path, 0, 20.0, fh - 42.0, fw - 330.0, 30.0)
+
+    h.lbl_cfg_path = w_label(s, 0, "", 11.0, true, 400, th.muted_rgb, 0.0, 30.0, fh - 42.0, fw - 350.0, 30.0)
+
+    h.btn_copy_path = w_vbtn(s, draw.ICON_COPY, pi18n.tr(loc, "btn_copy_path"))
+    s.set_button_variant(h.btn_copy_path, widgets.BUTTON_SECONDARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_copy_path, 0, fw - 302.0, fh - 42.0, 116.0, 30.0)
+
+    h.btn_save = w_vbtn(s, draw.ICON_CHECK, pi18n.tr(loc, "btn_save"))
+    s.set_button_variant(h.btn_save, widgets.BUTTON_PRIMARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_save, 0, fw - 178.0, fh - 42.0, 158.0, 30.0)
+
+    h.grp_tab0 = w_group(s)
+    h.grp_tab1 = w_group(s)
+    h.grp_tab2 = w_group(s)
+    h.grp_tab3 = w_group(s)
+    h.grp_tab4 = w_group(s)
+    w_place(s, h.grp_tab0, 0, 0.0, 0.0, fw, fh)
+    w_place(s, h.grp_tab1, 0, 0.0, 0.0, fw, fh)
+    w_place(s, h.grp_tab2, 0, 0.0, 0.0, fw, fh)
+    w_place(s, h.grp_tab3, 0, 0.0, 0.0, fw, fh)
+    w_place(s, h.grp_tab4, 0, 0.0, 0.0, fw, fh)
+}
+
+fn prefs_build_tab0(s $&widgets.Screen, h $&PrefsWidgetHost, app &PromptApp, pw int) {
+    th := &app.theme
+    loc := app.locale
+    g := h.grp_tab0
+    fw := f64(pw)
+
+    c1 := w_card(s)
+    prend.patch_group_card(s, c1, th)
+    w_place(s, c1, g, 20.0, 92.0, fw - 40.0, 146.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "默认 Shell", "既定シェル", "Shell"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 106.0, 84.0, 30.0)
+    sh_opts := ["xush", pi18n.tr3(loc, "系统 Shell", "システム", "System PTY")]
+    sh_idx := pcore.sel_i(pcore.to_lower_ascii(&app.cfg.shell_name) == "xush", 0, 1)
+    h.seg_shell = w_segmented(s, &sh_opts, sh_idx)
+    w_place(s, h.seg_shell, g, 122.0, 106.0, 198.0, 30.0)
+
+    h.btn_respawn = w_vbtn(s, draw.ICON_REFRESH, pi18n.tr3(loc, "重启窗格", "再起動", "Respawn"))
+    s.set_button_variant(h.btn_respawn, widgets.BUTTON_SECONDARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_respawn, g, 326.0, 106.0, 116.0, 30.0)
+
+    loc_opts := ["中文", "English", "日本語"]
+    h.seg_locale = w_segmented(s, &loc_opts, prefs_locale_to_seg(app.locale))
+    w_place(s, h.seg_locale, g, fw - 256.0, 106.0, 220.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "滚动条", "スクロール", "Scrollbar"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 150.0, 84.0, 30.0)
+    sb_opts := [pi18n.tr3(loc, "自动", "自動", "Auto"), pi18n.tr3(loc, "始终", "常時", "Always"), pi18n.tr3(loc, "隐藏", "非表示", "Hidden")]
+    h.seg_scrollbar = w_segmented(s, &sb_opts, app.cfg.scrollbar_mode)
+    w_place(s, h.seg_scrollbar, g, 122.0, 150.0, 212.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "回滚行数", "履歴行数", "Scrollback"), 12.0, true, 500, th.muted_rgb, 0.0, 364.0, 150.0, 90.0, 30.0)
+    cap_opts := [pi18n.tr3(loc, "2,000 行", "2,000 行", "2,000 lines"), pi18n.tr3(loc, "10,000 行", "10,000 行", "10,000 lines"), pi18n.tr3(loc, "50,000 行", "50,000 行", "50,000 lines")]
+    h.sel_scrollback = w_select(s, &cap_opts, prefs_scrollback_to_idx(app.cfg.scrollback_lines))
+    w_place(s, h.sel_scrollback, g, 456.0, 150.0, 168.0, 30.0)
+
+    _ := w_label(s, g, "OSC 52", 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 194.0, 84.0, 30.0)
+    osc_opts := [pi18n.tr3(loc, "禁用", "無効", "Off"), pi18n.tr3(loc, "仅写入", "書込のみ", "Write-Only"), pi18n.tr3(loc, "可读写", "読書き", "Read-Write")]
+    h.seg_osc52 = w_segmented(s, &osc_opts, prefs_osc52_to_idx(&app.cfg.osc52_mode))
+    w_place(s, h.seg_osc52, g, 122.0, 194.0, 240.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "Option 键", "Option", "Option Key"), 12.0, true, 500, th.muted_rgb, 0.0, 388.0, 194.0, 86.0, 30.0)
+    opt_opts := [pi18n.tr(loc, "opt_esc"), pi18n.tr(loc, "opt_normal")]
+    h.seg_opt_meta = w_segmented(s, &opt_opts, pcore.sel_i(app.cfg.option_as_meta, 0, 1))
+    w_place(s, h.seg_opt_meta, g, 476.0, 194.0, 186.0, 30.0)
+
+    c2 := w_card(s)
+    prend.patch_group_card(s, c2, th)
+    w_place(s, c2, g, 20.0, 248.0, fw - 40.0, 240.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "交互、安全与 xush 特性", "動作 · 安全 · xush 機能", "Interaction, Security & xush Features"), 11.5, true, 600, th.muted_rgb, 0.0, 36.0, 258.0, 420.0, 20.0)
+
+    h.sw_blink = w_switch(s, pi18n.tr3(loc, "光标闪烁", "ブリンク", "Cursor Blink"), app.cfg.cursor_blink)
+    h.sw_copy_sel = w_switch(s, pi18n.tr3(loc, "选中即复制", "選択コピー", "Copy on Select"), app.cfg.copy_on_select)
+    h.sw_vbell = w_switch(s, pi18n.tr3(loc, "视觉响铃", "画面ベル", "Visual Bell"), app.cfg.visual_bell)
+    h.sw_bold_bright = w_switch(s, pi18n.tr3(loc, "粗体提亮", "太字を明るく", "Bold is Bright"), app.cfg.bold_is_bright)
+    h.sw_paste_confirm = w_switch(s, pi18n.tr(loc, "lbl_confirm_paste"), app.cfg.confirm_multiline_paste)
+    h.sw_paste_san = w_switch(s, pi18n.tr3(loc, "括号粘贴净化", "貼付無害化", "Paste Sanitize"), app.cfg.bracketed_paste_sanitize)
+    h.sw_auto_close = w_switch(s, pi18n.tr(loc, "lbl_auto_close"), app.cfg.auto_close_session)
+    h.sw_timestamps = w_switch(s, pi18n.tr(loc, "lbl_timestamps"), app.cfg.show_timestamps)
+    h.sw_zle_hl = w_switch(s, pi18n.tr3(loc, "xush 语法高亮", "構文ハイライト", "Syntax Highlight"), app.cfg.zle_syntax_highlight)
+    h.sw_zle_sug = w_switch(s, pi18n.tr3(loc, "xush 历史联想", "履歴サジェスト", "Autosuggest"), app.cfg.zle_autosuggest)
+    h.sw_welcome = w_switch(s, pi18n.tr3(loc, "xush 启动欢迎语", "ウェルカム表示", "Welcome Banner"), app.cfg.xush_welcome)
+
+    sw_ids := [
+        h.sw_blink, h.sw_copy_sel, h.sw_vbell,
+        h.sw_bold_bright, h.sw_paste_confirm, h.sw_paste_san,
+        h.sw_auto_close, h.sw_timestamps, h.sw_zle_hl,
+        h.sw_zle_sug, h.sw_welcome
+    ]
+    for si in 0:sw_ids.len {
+        col := si % 3
+        row := si / 3
+        w_place(s, sw_ids[si], g, 36.0 + f64(col) * 234.0, 290.0 + f64(row) * 48.0, 222.0, 30.0)
+    }
+}
+
+fn prefs_build_tab1(s $&widgets.Screen, h $&PrefsWidgetHost, app &PromptApp, pw int) {
+    th := &app.theme
+    loc := app.locale
+    g := h.grp_tab1
+    fw := f64(pw)
+
+    c1 := w_card(s)
+    prend.patch_group_card(s, c1, th)
+    w_place(s, c1, g, 20.0, 92.0, fw - 40.0, 146.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "窗口框架", "フレーム", "Chrome"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 106.0, 82.0, 30.0)
+    chr_opts := [pi18n.tr3(loc, "完整栏", "標準", "Full"), pi18n.tr3(loc, "紧凑栏", "コンパクト", "Compact"), pi18n.tr3(loc, "专注模式", "集中", "Zen")]
+    h.seg_chrome = w_segmented(s, &chr_opts, app.cfg.chrome_style)
+    w_place(s, h.seg_chrome, g, 120.0, 106.0, 244.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "标签栏", "タブ位置", "Tab Bar"), 12.0, true, 500, th.muted_rgb, 0.0, 384.0, 106.0, 72.0, 30.0)
+    tb_opts := [pi18n.tr3(loc, "顶部", "上部", "Top"), pi18n.tr3(loc, "底部", "下部", "Bottom"), pi18n.tr3(loc, "自动", "自動", "Auto"), pi18n.tr3(loc, "隐藏", "非表示", "Hidden")]
+    h.seg_tabbar = w_segmented(s, &tb_opts, app.cfg.tab_bar_mode)
+    w_place(s, h.seg_tabbar, g, 458.0, 106.0, 264.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "置顶与吸附", "固定と吸着", "Pin & Snap"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 150.0, 82.0, 30.0)
+    h.sw_pin = w_switch(s, pi18n.tr3(loc, "置顶", "固定", "Pin"), app.cfg.always_on_top)
+    w_place(s, h.sw_pin, g, 120.0, 150.0, 104.0, 30.0)
+    h.sw_magnet = w_switch(s, pi18n.tr3(loc, "磁吸", "磁石", "Magnet"), app.cfg.magnetic_snap)
+    w_place(s, h.sw_magnet, g, 232.0, 150.0, 108.0, 30.0)
+
+    snap_opts := [pi18n.tr3(loc, "浮动", "復元", "Float"), pi18n.tr3(loc, "顶部", "上部", "Top"), pi18n.tr3(loc, "底部", "下部", "Bot"), pi18n.tr3(loc, "左半", "左", "Left"), pi18n.tr3(loc, "右半", "右", "Right")]
+    h.seg_snap = w_segmented(s, &snap_opts, prefs_snap_to_seg(app.cfg.window_snap))
+    w_place(s, h.seg_snap, g, 354.0, 150.0, 368.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "不透明度", "不透明度", "Opacity"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 194.0, 82.0, 30.0)
+    h.sl_opacity = w_slider(s, 10.0, 100.0, f64(app.cfg.background_opacity_pct))
+    w_place(s, h.sl_opacity, g, 120.0, 194.0, 180.0, 30.0)
+    h.bdg_opacity = w_badge(s, str(app.cfg.background_opacity_pct) + "%")
+    prend.patch_badge_accent(s, h.bdg_opacity, th, app.cfg.background_opacity_pct < 100)
+    w_place(s, h.bdg_opacity, g, 308.0, 197.0, 64.0, 24.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "失焦变暗", "減光", "Inactive Dim"), 12.0, true, 500, th.muted_rgb, 0.0, 388.0, 194.0, 82.0, 30.0)
+    h.sl_dim = w_slider(s, 0.0, 60.0, f64(app.cfg.pane_dim_inactive_pct))
+    w_place(s, h.sl_dim, g, 472.0, 194.0, 180.0, 30.0)
+    h.bdg_dim = w_badge(s, str(app.cfg.pane_dim_inactive_pct) + "%")
+    prend.patch_badge_accent(s, h.bdg_dim, th, app.cfg.pane_dim_inactive_pct > 0)
+    w_place(s, h.bdg_dim, g, 658.0, 197.0, 64.0, 24.0)
+
+    c2 := w_card(s)
+    prend.patch_group_card(s, c2, th)
+    w_place(s, c2, g, 20.0, 248.0, fw - 40.0, 116.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "终端字体", "フォント", "Font"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 262.0, 82.0, 32.0)
+    fams := app.available_font_families()
+    h.sel_font = w_select(s, &fams, prefs_font_idx(app, &fams))
+    w_place(s, h.sel_font, g, 120.0, 262.0, 224.0, 32.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "字号 (px)", "サイズ", "Size (px)"), 12.0, true, 500, th.muted_rgb, 0.0, 364.0, 262.0, 74.0, 32.0)
+    h.st_font_size = w_stepper(s, 10.0, 36.0, 1.0, f64(app.cfg.font_size))
+    w_place(s, h.st_font_size, g, 440.0, 262.0, 128.0, 32.0)
+
+    h.btn_typo_reset = w_vbtn(s, draw.ICON_REFRESH, pi18n.tr3(loc, "重置排版", "組版初期化", "Reset Type"))
+    s.set_button_variant(h.btn_typo_reset, widgets.BUTTON_SECONDARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_typo_reset, g, 586.0, 262.0, 136.0, 32.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "行高 (%)", "行間 (%)", "Line H (%)"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 314.0, 74.0, 32.0)
+    h.st_line_h = w_stepper(s, 90.0, 180.0, 5.0, f64(app.cfg.line_height_pct))
+    w_place(s, h.st_line_h, g, 114.0, 314.0, 128.0, 32.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "字宽 (%)", "文字幅 (%)", "Width (%)"), 12.0, true, 500, th.muted_rgb, 0.0, 262.0, 314.0, 74.0, 32.0)
+    h.st_cell_w = w_stepper(s, 85.0, 130.0, 5.0, f64(app.cfg.cell_width_pct))
+    w_place(s, h.st_cell_w, g, 340.0, 314.0, 128.0, 32.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "内边距 (px)", "余白 (px)", "Padding (px)"), 12.0, true, 500, th.muted_rgb, 0.0, 488.0, 314.0, 90.0, 32.0)
+    h.st_pad = w_stepper(s, 0.0, 48.0, 2.0, f64(app.cfg.window_padding_x))
+    w_place(s, h.st_pad, g, 582.0, 314.0, 128.0, 32.0)
+
+    c3 := w_card(s)
+    prend.patch_group_card(s, c3, th)
+    w_place(s, c3, g, 20.0, 374.0, fw - 40.0, 114.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "光标样式", "カーソル", "Cursor"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 390.0, 82.0, 30.0)
+    cur_opts := [pi18n.tr3(loc, "块状", "ブロック", "Block"), pi18n.tr3(loc, "竖线", "バー", "Bar"), pi18n.tr3(loc, "下划线", "下線", "Underline")]
+    h.seg_cursor = w_segmented(s, &cur_opts, app.cfg.cursor_shape)
+    w_place(s, h.seg_cursor, g, 120.0, 390.0, 244.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "分屏间距 (px)", "間隔 (px)", "Pane Gap (px)"), 12.0, true, 500, th.muted_rgb, 0.0, 388.0, 390.0, 96.0, 30.0)
+    h.st_gap = w_stepper(s, 0.0, 12.0, 1.0, f64(app.cfg.pane_gap))
+    w_place(s, h.st_gap, g, 490.0, 390.0, 128.0, 32.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "辅助栏位", "補助バー", "Bars"), 12.0, true, 500, th.muted_rgb, 0.0, 36.0, 440.0, 82.0, 30.0)
+    h.sw_gutter = w_switch(s, pi18n.tr3(loc, "命令标记栏 (OSC 133)", "マーク列 (OSC 133)", "OSC 133 Gutter"), app.cfg.show_semantic_gutter)
+    w_place(s, h.sw_gutter, g, 120.0, 440.0, 244.0, 30.0)
+    h.sw_statusbar = w_switch(s, pi18n.tr3(loc, "底部状态栏", "ステータスバー", "Status Bar"), app.cfg.show_statusbar)
+    w_place(s, h.sw_statusbar, g, 388.0, 440.0, 210.0, 30.0)
+}
+
+pub fn prefs_ensure_built(app $&PromptApp, pw int, ph int) {
+    tsig := widget_theme_sig(&app.theme)
+    pcnt := app.cfg.profiles.len
+    need_rebuild := !app.prefs_ui.built || app.prefs_ui.w != pw || app.prefs_ui.h != ph || app.prefs_ui.locale != app.locale || app.prefs_ui.prof_count != pcnt || app.prefs_ui.theme_sig != tsig
+    if need_rebuild {
+        $s := make_hostless_screen(f64(pw), f64(ph))
+        st := prend.theme_to_widget_styles(&app.theme)
+        s.set_styles(&st) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+        $h := prefs_widget_host_empty()
+        h.built = true
+        h.w = pw
+        h.h = ph
+        h.locale = app.locale
+        h.theme_sig = tsig
+        h.prof_count = pcnt
+        prefs_build_chrome($&s, $&h, app, pw, ph)
+        prefs_build_tab0($&s, $&h, app, pw)
+        prefs_build_tab1($&s, $&h, app, pw)
+        prefs_build_tab2($&s, $&h, app, pw)
+        prefs_build_tab3($&s, $&h, app, pw)
+        prefs_build_tab4($&s, $&h, app, pw)
+        h.screen = s
+        h.cache.invalidate()
+        app.prefs_ui = h
+    }
+    prefs_sync_values(app)
+}
+
+pub fn prefs_sync_values(app $&PromptApp) {
+    if !app.prefs_ui.built { << }
+    tab := app.prefs_tab
+    loc := app.locale
+    th := pcore.theme_clone(&app.theme)
+    full_p := plat.platform_resolved_config_path(&app.cfg)
+    $tail_p := shorten_display_tail(&full_p, 44)
+    if app.auto_persist && app.config_dirty_ticks == 0 {
+        tail_p = "✓ " + tail_p
+    }
+    save_lbl := pcore.sel_s(app.prefs_saved_flash, pi18n.tr(loc, "saved_ok"), pi18n.tr(loc, "btn_save"))
+
+    sh_idx := pcore.sel_i(pcore.to_lower_ascii(&app.cfg.shell_name) == "xush", 0, 1)
+    sb_idx := prefs_scrollback_to_idx(app.cfg.scrollback_lines)
+    osc_idx := prefs_osc52_to_idx(&app.cfg.osc52_mode)
+    opt_idx := pcore.sel_i(app.cfg.option_as_meta, 0, 1)
+    fams := app.available_font_families()
+    f_idx := prefs_font_idx(app, &fams)
+    snap_idx := prefs_snap_to_seg(app.cfg.window_snap)
+
+    s := $&app.prefs_ui.screen
+    w_set_sel(s, app.prefs_ui.tabs_nav, tab)
+    w_set_vis(s, app.prefs_ui.grp_tab0, tab == 0)
+    w_set_vis(s, app.prefs_ui.grp_tab1, tab == 1)
+    w_set_vis(s, app.prefs_ui.grp_tab2, tab == 2)
+    w_set_vis(s, app.prefs_ui.grp_tab3, tab == 3)
+    w_set_vis(s, app.prefs_ui.grp_tab4, tab == 4)
+    w_set_text(s, app.prefs_ui.lbl_cfg_path, tail_p)
+    w_set_text(s, app.prefs_ui.btn_save, save_lbl)
+
+    if tab == 0 {
+        w_set_sel(s, app.prefs_ui.seg_shell, sh_idx)
+        w_set_sel(s, app.prefs_ui.seg_locale, prefs_locale_to_seg(loc))
+        w_set_sel(s, app.prefs_ui.seg_scrollbar, app.cfg.scrollbar_mode)
+        w_set_sel(s, app.prefs_ui.sel_scrollback, sb_idx)
+        w_set_sel(s, app.prefs_ui.seg_osc52, osc_idx)
+        w_set_sel(s, app.prefs_ui.seg_opt_meta, opt_idx)
+        w_set_toggle(s, app.prefs_ui.sw_blink, app.cfg.cursor_blink)
+        w_set_toggle(s, app.prefs_ui.sw_copy_sel, app.cfg.copy_on_select)
+        w_set_toggle(s, app.prefs_ui.sw_vbell, app.cfg.visual_bell)
+        w_set_toggle(s, app.prefs_ui.sw_bold_bright, app.cfg.bold_is_bright)
+        w_set_toggle(s, app.prefs_ui.sw_paste_confirm, app.cfg.confirm_multiline_paste)
+        w_set_toggle(s, app.prefs_ui.sw_paste_san, app.cfg.bracketed_paste_sanitize)
+        w_set_toggle(s, app.prefs_ui.sw_auto_close, app.cfg.auto_close_session)
+        w_set_toggle(s, app.prefs_ui.sw_timestamps, app.cfg.show_timestamps)
+        w_set_toggle(s, app.prefs_ui.sw_zle_hl, app.cfg.zle_syntax_highlight)
+        w_set_toggle(s, app.prefs_ui.sw_zle_sug, app.cfg.zle_autosuggest)
+        w_set_toggle(s, app.prefs_ui.sw_welcome, app.cfg.xush_welcome)
+    } else if tab == 1 {
+        w_set_sel(s, app.prefs_ui.seg_chrome, app.cfg.chrome_style)
+        w_set_sel(s, app.prefs_ui.seg_tabbar, app.cfg.tab_bar_mode)
+        w_set_toggle(s, app.prefs_ui.sw_pin, app.cfg.always_on_top)
+        w_set_toggle(s, app.prefs_ui.sw_magnet, app.cfg.magnetic_snap)
+        w_set_sel(s, app.prefs_ui.seg_snap, snap_idx)
+        w_set_num(s, app.prefs_ui.sl_opacity, f64(app.cfg.background_opacity_pct))
+        w_set_text(s, app.prefs_ui.bdg_opacity, str(app.cfg.background_opacity_pct) + "%")
+        prend.patch_badge_accent(s, app.prefs_ui.bdg_opacity, &th, app.cfg.background_opacity_pct < 100)
+        w_set_num(s, app.prefs_ui.sl_dim, f64(app.cfg.pane_dim_inactive_pct))
+        w_set_text(s, app.prefs_ui.bdg_dim, str(app.cfg.pane_dim_inactive_pct) + "%")
+        prend.patch_badge_accent(s, app.prefs_ui.bdg_dim, &th, app.cfg.pane_dim_inactive_pct > 0)
+        w_set_sel(s, app.prefs_ui.sel_font, f_idx)
+        w_set_num(s, app.prefs_ui.st_font_size, f64(app.cfg.font_size))
+        w_set_num(s, app.prefs_ui.st_line_h, f64(app.cfg.line_height_pct))
+        w_set_num(s, app.prefs_ui.st_cell_w, f64(app.cfg.cell_width_pct))
+        w_set_num(s, app.prefs_ui.st_pad, f64(app.cfg.window_padding_x))
+        w_set_sel(s, app.prefs_ui.seg_cursor, app.cfg.cursor_shape)
+        w_set_num(s, app.prefs_ui.st_gap, f64(app.cfg.pane_gap))
+        w_set_toggle(s, app.prefs_ui.sw_gutter, app.cfg.show_semantic_gutter)
+        w_set_toggle(s, app.prefs_ui.sw_statusbar, app.cfg.show_statusbar)
+    } else {
+        prefs_sync_tabs234(app, &th)
+    }
+}

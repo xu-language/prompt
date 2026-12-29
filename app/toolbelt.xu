@@ -1,0 +1,356 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+prend #prompt/render
+
+pub fn toolbelt_bounds(app &PromptApp, out_x $&int, out_y $&int, out_w $&int, out_h $&int) bool {
+    if !app.is_toolbelt_visible() { << false }
+    top_y := app.chrome_top_height()
+    bot_h := app.chrome_bottom_height()
+    *out_x = app.width - TOOLBELT_W
+    *out_y = top_y
+    *out_w = TOOLBELT_W
+    *out_h = pcore.max_i(80, app.height - top_y - bot_h)
+    << true
+}
+
+fn sanitize_single_line(raw &string, max_len int) string {
+    $out := ""
+    lim := pcore.min_i(raw.len, max_len)
+    for i in 0:lim {
+        b := (*raw)[i] & 255
+        if b == 10 || b == 13 || b == 9 { out.push_byte(32) }
+        else if b >= 32 && b != 127 { out.push_byte(b) }
+    }
+    if raw.len > max_len { out = out + "..." }
+    << out
+}
+
+fn collect_completed_or_exec_marks(app &PromptApp) []int {
+    $out := []int{}
+    pi := app.active_pane_index()
+    if pi < 0 { << out }
+    mcnt := app.panes[pi].term.osc.marks.len
+    for i in 0:mcnt {
+        m := &app.panes[pi].term.osc.marks[i]
+        if m.finished || m.exec_abs_row >= 0 {
+            out.push(i)
+        }
+    }
+    << out
+}
+
+fn render_toolbelt_marks(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp, tx int, list_y int, tw int, max_h int) {
+    th := &app.theme
+    pi := app.active_pane_index()
+    if pi < 0 { << }
+    valid := collect_completed_or_exec_marks(app)
+    mcnt := valid.len
+    if mcnt == 0 {
+        empty_s := pi18n.tr3(app.locale, "暂无已执行命令记录", "実行履歴はまだありません", "No command marks yet")
+        _ := fonts.draw_ui_text(raster, tx + 14, list_y + 18, 11.0, th.muted_rgb, 210, false, &empty_s, tx + 10, list_y + 12, tx + tw - 10, list_y + 42)
+        <<
+    }
+    row_h := 38
+    max_vis := pcore.max_i(1, max_h / row_h)
+    skip := pcore.clamp_i(app.toolbelt_scroll, 0, pcore.max_i(0, mcnt - 1))
+    $ri := 0
+    while ri < max_vis && skip + ri < mcnt {
+        mi := valid[mcnt - 1 - (skip + ri)]
+        m := &app.panes[pi].term.osc.marks[mi]
+        ry := list_y + ri * row_h
+        ch_h := row_h - 5
+        hov := rect_contains(app.hover_x, app.hover_y, tx + 8, ry, tw - 16, ch_h)
+        rbg := pcore.sel_i(hov, th.selection_bg, th.canvas_bg)
+        raster.fill_round_rect(tx + 8, ry, tw - 16, ch_h, 6, rbg)
+        raster.draw_round_border(tx + 8, ry, tw - 16, ch_h, 6, pcore.sel_i(hov, th.accent_rgb, th.border_rgb))
+        $icol := pcore.XU_SKY
+        if m.finished && m.exit_code == 0 {
+            icol = pcore.XU_SUCCESS
+        } else if m.finished {
+            icol = pcore.XU_BRAND_GLOW
+        }
+        raster.fill_round_rect(tx + 12, ry + 7, 3, ch_h - 14, 1, icol)
+        $lbl := m.cmd_text + ""
+        if lbl.len == 0 { lbl = "Mark #" + str(mi + 1) }
+        lbl = sanitize_single_line(&lbl, 40)
+        disp_lbl := fonts.ellipsize_ui_text(11.0, &lbl, tw - 66)
+        _ := fonts.draw_ui_text(raster, tx + 21, ry + 4, 11.0, th.fg_rgb, 250, true, &disp_lbl, tx + 19, ry + 2, tx + tw - 40, ry + 19)
+        $sub := "row " + str(m.abs_row + 1)
+        if m.finished {
+            sub = "exit " + str(m.exit_code) + "  ·  " + str(m.duration_ms) + " ms"
+        }
+        _ := fonts.draw_ui_text(raster, tx + 21, ry + 18, 10.0, th.muted_rgb, 225, false, &sub, tx + 19, ry + 16, tx + tw - 40, ry + 32)
+        copy_hov := rect_contains(app.hover_x, app.hover_y, tx + tw - 35, ry + 6, 22, 22)
+        draw_chrome_icon_btn(raster, fonts, th, tx + tw - 35, ry + 6, 22, 22, false, copy_hov, ICON_COPY, 11.0)
+        ri += 1
+    }
+}
+
+fn render_toolbelt_paste(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp, tx int, list_y int, tw int, max_h int) {
+    th := &app.theme
+    pcnt := app.paste_history.len
+    if pcnt == 0 {
+        empty_s := pi18n.tr3(app.locale, "粘贴历史为空", "貼付履歴は空です", "Paste history is empty")
+        _ := fonts.draw_ui_text(raster, tx + 14, list_y + 18, 11.0, th.muted_rgb, 210, false, &empty_s, tx + 10, list_y + 12, tx + tw - 10, list_y + 42)
+        <<
+    }
+    row_h := 36
+    avail_h := pcore.max_i(row_h, max_h - 38)
+    max_vis := pcore.max_i(1, avail_h / row_h)
+    skip := pcore.clamp_i(app.toolbelt_scroll, 0, pcore.max_i(0, pcnt - 1))
+    $ri := 0
+    while ri < max_vis && skip + ri < pcnt {
+        idx := skip + ri
+        entry := &app.paste_history[idx]
+        ry := list_y + ri * row_h
+        ch_h := row_h - 5
+        hov := rect_contains(app.hover_x, app.hover_y, tx + 8, ry, tw - 16, ch_h)
+        raster.fill_round_rect(tx + 8, ry, tw - 16, ch_h, 6, pcore.sel_i(hov, th.selection_bg, th.canvas_bg))
+        raster.draw_round_border(tx + 8, ry, tw - 16, ch_h, 6, pcore.sel_i(hov, th.accent_rgb, th.border_rgb))
+        _ := fonts.draw_ui_icon(raster, tx + 12, ry + 5, 16, 22, 11.5, ICON_PASTE, th.muted_rgb, 240)
+        prev := sanitize_single_line(entry, 40)
+        disp_p := fonts.ellipsize_ui_text(11.0, &prev, tw - 54)
+        _ := fonts.draw_ui_text(raster, tx + 32, ry + 3, 11.0, th.fg_rgb, 250, false, &disp_p, tx + 30, ry + 2, tx + tw - 14, ry + 18)
+        meta := str(entry.len) + " bytes"
+        _ := fonts.draw_ui_text(raster, tx + 32, ry + 17, 10.0, th.muted_rgb, 220, false, &meta, tx + 30, ry + 16, tx + tw - 14, ry + 30)
+        ri += 1
+    }
+    clr_y := list_y + max_h - 32
+    ui_btn(raster, fonts, th, app.hover_x, app.hover_y, tx + 8, clr_y, tw - 16, 26, false, ICON_TRASH, pi18n.tr3(app.locale, "清空历史", "履歴を消去", "Clear History"))
+}
+
+fn render_toolbelt_actions(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp, tx int, list_y int, tw int) {
+    th := &app.theme
+    loc := app.locale
+    pi := app.active_pane_index()
+    is_ro := pi >= 0 && app.panes[pi].read_only
+    labels := [
+        pi18n.tr3(loc, "均分窗格比例", "ペイン均等化", "Equalize Splits"),
+        pi18n.tr3(loc, "交换相邻窗格", "ペイン入替", "Swap Panes"),
+        pcore.sel_s(is_ro, pi18n.tr3(loc, "解除只读锁定", "ロック解除", "Unlock Pane"), pi18n.tr3(loc, "锁定只读窗格", "読み取り専用", "Read-Only Lock")),
+        pi18n.tr3(loc, "复制当前标签", "タブ複製", "Duplicate Tab"),
+        pi18n.tr3(loc, "导出会话记录", "ログ保存", "Export Transcript"),
+        pi18n.tr3(loc, "注入 Shell 集成", "シェル統合注入", "Inject OSC 133")
+    ]
+    icons := [ICON_COLUMNS, ICON_SWAP_H, pcore.sel_i(is_ro, ICON_UNLOCK, ICON_LOCK), ICON_PLUS, ICON_SAVE, ICON_BOLT]
+    for ai in 0:6 {
+        by := list_y + ai * 32
+        ui_btn(raster, fonts, th, app.hover_x, app.hover_y, tx + 10, by, tw - 20, 26, ai == 2 && is_ro, icons[ai], labels[ai])
+    }
+    if pi >= 0 {
+        tv := &app.panes[pi]
+        sy0 := list_y + 206
+        raster.fill_round_rect(tx + 10, sy0, tw - 20, 126, 7, th.canvas_bg)
+        raster.draw_round_border(tx + 10, sy0, tw - 20, 126, 7, th.border_rgb)
+        sh_lbl := pcore.sel_s(tv.pty.is_external(), "system PTY", pcore.sel_s(tv.has_fg_pty(), "fg PTY (TUI)", "built-in xush"))
+        k_arr := ["Shell", "Grid", "Scrollback", "Marks", "SIMD Fast", "CWD"]
+        v_arr := [
+            sh_lbl,
+            str(tv.term.grid.cols) + " × " + str(tv.term.grid.rows),
+            str(tv.term.grid.scrollback.count),
+            str(tv.term.osc.marks.len),
+            str(int(tv.term.simd_fast_bytes)) + " B",
+            sanitize_single_line(&tv.term.osc.cwd, 24)
+        ]
+        for r_i in 0:6 {
+            ry := sy0 + 9 + r_i * 19
+            kl := k_arr[r_i]
+            vv := v_arr[r_i]
+            _ := fonts.draw_ui_text(raster, tx + 18, ry, 10.5, th.muted_rgb, 230, false, &kl, tx + 14, ry - 2, tx + 100, ry + 16)
+            disp_v := fonts.ellipsize_ui_text(10.5, &vv, tw - 118)
+            vw := fonts.ui_text_width(10.5, &disp_v)
+            _ := fonts.draw_ui_text(raster, tx + tw - 18 - vw, ry, 10.5, th.fg_rgb, 250, true, &disp_v, tx + 100, ry - 2, tx + tw - 14, ry + 16)
+        }
+    }
+}
+
+pub fn render_toolbelt(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp) {
+    $tx := 0
+    $ty := 0
+    $tw := 0
+    $th_h := 0
+    if !toolbelt_bounds(app, $&tx, $&ty, $&tw, $&th_h) { << }
+    th := &app.theme
+
+    raster.fill_rect(tx, ty, tw, th_h, th.elevated_bg)
+    raster.fill_rect(tx, ty, 1, th_h, th.border_rgb)
+    raster.fill_rect(tx + 1, ty, tw - 1, 30, th.surface_bg)
+    raster.fill_rect(tx + 1, ty + 29, tw - 1, 1, th.border_rgb)
+    _ := fonts.draw_ui_icon(raster, tx + 9, ty + 5, 16, 20, 12.0, ICON_DASHBOARD, th.accent_rgb, 248)
+    ttl := pi18n.tr(app.locale, "tb_title")
+    ty_t := fonts.ui_box_text_y(ty, 30, 11.5)
+    _ := fonts.draw_ui_text(raster, tx + 29, ty_t, 11.5, th.fg_rgb, 250, true, &ttl, tx + 26, ty + 2, tx + tw - 32, ty + 28)
+    cls_hov := rect_contains(app.hover_x, app.hover_y, tx + tw - 26, ty + 5, 20, 20)
+    draw_chrome_icon_btn(raster, fonts, th, tx + tw - 26, ty + 5, 20, 20, false, cls_hov, ICON_CLOSE, 10.5)
+
+    // Segmented pill track for toolbelt tabs
+    raster.fill_round_rect(tx + 7, ty + 33, tw - 14, 28, 6, th.canvas_bg)
+    raster.draw_round_border(tx + 7, ty + 33, tw - 14, 28, 6, th.border_rgb)
+    pw := (tw - 24) / 3
+    t_icons := [ICON_BOOKMARK, ICON_PASTE, ICON_BOLT]
+    t_lbls := [pi18n.tr(app.locale, "tb_marks"), pi18n.tr(app.locale, "tb_paste"), pi18n.tr(app.locale, "tb_actions")]
+    for i in 0:3 {
+        px := tx + 9 + i * (pw + 3)
+        ui_seg_tab(raster, fonts, th, app.hover_x, app.hover_y, px, ty + 35, pw, 24, app.toolbelt_tab == i, t_icons[i], t_lbls[i])
+    }
+
+    list_y := ty + 68
+    max_h := pcore.max_i(40, th_h - 74)
+    if app.toolbelt_tab == 0 {
+        render_toolbelt_marks(raster, fonts, app, tx, list_y, tw, max_h)
+    } else if app.toolbelt_tab == 1 {
+        render_toolbelt_paste(raster, fonts, app, tx, list_y, tw, max_h)
+    } else {
+        render_toolbelt_actions(raster, fonts, app, tx, list_y, tw)
+    }
+}
+
+pub fn handle_toolbelt_click(app $&PromptApp, px int, py int) bool {
+    $tx := 0
+    $ty := 0
+    $tw := 0
+    $th_h := 0
+    if !toolbelt_bounds(app, $&tx, $&ty, $&tw, $&th_h) { << false }
+    if !rect_contains(px, py, tx, ty, tw, th_h) { << false }
+
+    if py <= ty + 28 {
+        if px >= tx + tw - 28 {
+            app.toolbelt_open = false
+            app.needs_full_redraw = true
+        }
+        << true
+    }
+    if py >= ty + 34 && py <= ty + 60 {
+        pw := (tw - 24) / 3
+        step := pw + 4
+        if step > 0 {
+            ti := (px - (tx + 8)) / step
+            if ti >= 0 && ti < 3 {
+                app.toolbelt_tab = ti
+                app.toolbelt_scroll = 0
+                app.needs_full_redraw = true
+            }
+        }
+        << true
+    }
+
+    list_y := ty + 68
+    max_h := pcore.max_i(40, th_h - 74)
+    if app.toolbelt_tab == 0 {
+        pi := app.active_pane_index()
+        if pi >= 0 && py >= list_y {
+            valid := collect_completed_or_exec_marks(app)
+            mcnt := valid.len
+            row_i := (py - list_y) / 38
+            skip := pcore.clamp_i(app.toolbelt_scroll, 0, pcore.max_i(0, mcnt - 1))
+            if row_i >= 0 && skip + row_i < mcnt {
+                mi := valid[mcnt - 1 - (skip + row_i)]
+                if px >= tx + tw - 36 {
+                    txt := app.panes[pi].term.extract_mark_command_output(mi)
+                    if txt.len > 0 {
+                        _ := plat.host_clipboard_set(&txt)
+                        app.show_toast("Mark Output Copied", str(txt.len) + " bytes")
+                    } else {
+                        app.show_toast("Mark Output", "No output captured for this mark")
+                    }
+                } else {
+                    m_abs := app.panes[pi].term.osc.marks[mi].abs_row
+                    pushed := app.panes[pi].term.grid.scrollback.total_pushed
+                    sb_cnt := app.panes[pi].term.grid.scrollback.count
+                    if m_abs < pushed {
+                        app.panes[pi].term.grid.view_offset = pcore.clamp_i(pushed - m_abs, 0, sb_cnt)
+                    } else {
+                        app.panes[pi].term.grid.view_offset = 0
+                    }
+                    app.panes[pi].term.grid.mark_all_dirty()
+                    app.needs_full_redraw = true
+                }
+            }
+        }
+        << true
+    }
+    if app.toolbelt_tab == 1 {
+        clr_y := list_y + max_h - 32
+        if app.paste_history.len > 0 && py >= clr_y && py <= clr_y + 26 {
+            app.paste_history = []string{}
+            app.toolbelt_scroll = 0
+            app.needs_full_redraw = true
+            << true
+        }
+        if py >= list_y && py < clr_y {
+            row_i := (py - list_y) / 36
+            idx := app.toolbelt_scroll + row_i
+            if row_i >= 0 && idx >= 0 && idx < app.paste_history.len {
+                payload := app.paste_history[idx] + ""
+                app.request_paste_text(&payload)
+            }
+        }
+        << true
+    }
+    if py >= list_y && py < list_y + 6 * 32 {
+        ai := (py - list_y) / 32
+        acts := ["equalize_splits", "swap_panes", "toggle_readonly", "duplicate_tab", "export_transcript", "inject_shell_int"]
+        if ai >= 0 && ai < acts.len {
+            act_id := acts[ai] + ""
+            execute_palette_action(app, &act_id)
+            app.needs_full_redraw = true
+        }
+    }
+    << true
+}
+
+pub fn (a $&PromptApp) handle_wheel(px int, py int, delta int, mods int, cell_w int, cell_h int) bool {
+    if delta == 0 { << false }
+    if a.palette_open {
+        items := filter_palette_actions(&a.cfg, &a.palette_query)
+        if items.len > 0 {
+            step := pcore.sel_i(delta > 0, -1, 1)
+            a.palette_sel = pcore.clamp_i(a.palette_sel + step, 0, items.len - 1)
+            a.needs_full_redraw = true
+            << true
+        }
+        << false
+    }
+    if a.prefs_open {
+        if handle_prefs_wheel(a, px, py, delta) { << true }
+        step := pcore.sel_i(delta > 0, -1, 1)
+        if a.prefs_tab == 2 && a.cfg.profiles.len > 0 {
+            a.prefs_prof_sel = pcore.clamp_i(a.prefs_prof_sel + step, 0, a.cfg.profiles.len - 1)
+            a.needs_full_redraw = true
+            << true
+        }
+        if a.prefs_tab == 4 {
+            pages := (pcore.keybind_slot_count() + 6) / 7
+            a.prefs_key_page = pcore.clamp_i(a.prefs_key_page + step, 0, pages - 1)
+            a.needs_full_redraw = true
+            << true
+        }
+        << false
+    }
+    if a.is_toolbelt_visible() && px >= a.width - TOOLBELT_W && py >= a.chrome_top_height() && py < a.height - a.chrome_bottom_height() {
+        step := pcore.sel_i(delta > 0, -1, 1)
+        a.toolbelt_scroll = pcore.max_i(0, a.toolbelt_scroll + step)
+        a.needs_full_redraw = true
+        << true
+    }
+    if a.tabs.len == 0 { << false }
+    ti := a.active_tab
+    ids := a.visible_tab_pane_ids(ti)
+    style := prend.pane_style_from_config(&a.cfg, ids.len > 1)
+    for i in 0:ids.len {
+        pi := a.find_pane_index(ids[i])
+        if pi >= 0 {
+            if rect_contains(px, py, a.panes[pi].x, a.panes[pi].y, a.panes[pi].w, a.panes[pi].h) {
+                << a.panes[pi].handle_wheel_at(px, py, delta, mods, cell_w, cell_h, &style)
+            }
+        }
+    }
+    pi := a.active_pane_index()
+    if pi >= 0 {
+        << a.panes[pi].handle_wheel_at(px, py, delta, mods, cell_w, cell_h, &style)
+    }
+    << false
+}

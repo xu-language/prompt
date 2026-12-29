@@ -2,14 +2,36 @@
 $hosted !wasi
 
 pcore #prompt/core
+#ffi
 #os
 #os/exec
+#os/user
+#time
+
+extern "C" {
+    fn c_getgrgid_r_dyn(fp c_ptr, gid u32, grp c_ptr, buf c_ptr, buflen c_size, result c_ptr) c_int = dynamic
+}
 
 pub struct ShellDirItem {
     pub name string
     pub is_dir bool
     pub is_exec bool
     pub size int
+}
+
+pub struct ShellLsEntry {
+    pub name string
+    pub is_dir bool
+    pub is_symlink bool
+    pub target_is_dir bool
+    pub is_exec bool
+    pub mode int
+    pub nlink int
+    pub uid int
+    pub gid int
+    pub size int
+    pub mtime_ns int
+    pub link_target string
 }
 
 fn try_stat_ex(path string, ok $&bool) os.StatInfo {
@@ -20,6 +42,44 @@ fn try_stat_ex(path string, ok $&bool) os.StatInfo {
     }
     *ok = true
     << st
+}
+
+fn try_lstat_ex(path string, ok $&bool) os.StatInfo {
+    st := os.lstat(path) >>> (err) {
+        _ := err
+        *ok = false
+        << os.StatInfo{size: 0, is_dir: false, mode: 0, mod_time_ns: 0, atime_ns: 0, ino: 0, uid: 0, gid: 0, nlink: 0}
+    }
+    *ok = true
+    << st
+}
+
+fn try_readlink(path string) string {
+    << os.readlink(path) >>> (err) {
+        _ := err
+        << ""
+    }
+}
+
+fn try_read_text(path string) string {
+    << os.read(path) >>> (err) {
+        _ := err
+        << ""
+    }
+}
+
+fn ls_parent_dir_of(path &string) string {
+    if path.len == 0 || *path == "/" { << "/" }
+    $end := path.len
+    while end > 1 && ((*path)[end - 1] & 255) == 47 {
+        end -= 1
+    }
+    $last_sl := -1
+    for i in 0:end {
+        if ((*path)[i] & 255) == 47 { last_sl = i }
+    }
+    if last_sl <= 0 { << "/" }
+    << (*path)[0:last_sl] + ""
 }
 
 fn try_dir_entries(path string) []os.DirEntry {
@@ -69,6 +129,220 @@ pub fn shell_fs_list_dir(path &string) []ShellDirItem {
             is_exec: is_ex,
             size: sz
         })
+    }
+    << out
+}
+
+pub fn shell_fs_lstat_entry(full_path &string, disp_name &string, ok $&bool) ShellLsEntry {
+    lst := try_lstat_ex(*full_path + "", ok)
+    if !*ok {
+        << ShellLsEntry{
+            name: *disp_name + "",
+            is_dir: false,
+            is_symlink: false,
+            target_is_dir: false,
+            is_exec: false,
+            mode: 0,
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            size: 0,
+            mtime_ns: 0,
+            link_target: ""
+        }
+    }
+    ifmt := lst.mode & 61440
+    is_sym := ifmt == 40960
+    $link_tgt := ""
+    $tgt_dir := false
+    if is_sym {
+        link_tgt = try_readlink(*full_path + "")
+        $ok_f := false
+        fst := try_stat_ex(*full_path + "", $&ok_f)
+        tgt_dir = ok_f && fst.is_dir
+    }
+    is_d := !is_sym && (lst.is_dir || ifmt == 16384)
+    is_x := !is_d && !is_sym && (lst.mode & 73) != 0
+    << ShellLsEntry{
+        name: *disp_name + "",
+        is_dir: is_d,
+        is_symlink: is_sym,
+        target_is_dir: tgt_dir,
+        is_exec: is_x,
+        mode: lst.mode,
+        nlink: pcore.max_i(1, lst.nlink),
+        uid: lst.uid,
+        gid: lst.gid,
+        size: pcore.max_i(0, lst.size),
+        mtime_ns: lst.mod_time_ns,
+        link_target: link_tgt
+    }
+}
+
+pub fn shell_fs_list_dir_ls(path &string, include_dots bool) []ShellLsEntry {
+    $out := []ShellLsEntry{}
+    if include_dots {
+        dot_nm := "."
+        $ok_dot := false
+        out.push(shell_fs_lstat_entry(path, &dot_nm, $&ok_dot))
+        par_p := ls_parent_dir_of(path)
+        dd_nm := ".."
+        $ok_dd := false
+        out.push(shell_fs_lstat_entry(&par_p, &dd_nm, $&ok_dd))
+    }
+    ents := try_dir_entries(*path + "")
+    for i in 0:ents.len {
+        nm := ents[i].name + ""
+        full := pcore.sel_s(*path == "/", "/" + nm, *path + "/" + nm)
+        $ok := false
+        $ent := shell_fs_lstat_entry(&full, &nm, $&ok)
+        if !ok {
+            ent.is_dir = ents[i].is_dir
+            ent.nlink = 1
+        }
+        out.push(ent)
+    }
+    << out
+}
+
+fn scan_colon_id_file(path string, target_id int) string {
+    data := try_read_text(path)
+    if data.len == 0 { << "" }
+    want := str(target_id)
+    $pos := 0
+    while pos < data.len {
+        $nl := pcore.index_of_byte(&data, 10, pos)
+        if nl < 0 { nl = data.len }
+        $end := nl
+        if end > pos && (data[end - 1] & 255) == 13 {
+            end -= 1
+        }
+        if end > pos && (data[pos] & 255) != 35 {
+            c1 := pcore.index_of_byte(&data, 58, pos)
+            if c1 > pos && c1 < end {
+                c2 := pcore.index_of_byte(&data, 58, c1 + 1)
+                if c2 > c1 && c2 < end {
+                    $c3 := pcore.index_of_byte(&data, 58, c2 + 1)
+                    if c3 < 0 || c3 > end { c3 = end }
+                    if c3 > c2 + 1 {
+                        id_s := data[c2 + 1 : c3]
+                        if id_s == want {
+                            << data[pos:c1] + ""
+                        }
+                    }
+                }
+            }
+        }
+        pos = nl + 1
+    }
+    << ""
+}
+
+fn try_lookup_user_name(uid int) string {
+    u := user.lookup_id(str(uid)) >>> (err) {
+        _ := err
+        << ""
+    }
+    << u.username + ""
+}
+
+fn unix_lookup_gid_name(gid int) string {
+    os_code := xu_target_os()
+    if (os_code != 0 && os_code != 1) || gid < 0 {
+        << ""
+    }
+    sym := "getgrgid_r"
+    $fp := ffi.null()
+    unsafe {
+        fp = ffi.dlsym_default(&sym)
+    }
+    if ffi.is_null(fp) {
+        << ""
+    }
+    $buflen := 1024
+    while buflen <= 65536 {
+        $found := ""
+        $rc := 0
+        unsafe {
+            grp := ffi.calloc(64)
+            res_p := ffi.calloc(16)
+            buf := ffi.calloc(buflen)
+            if !ffi.is_null(grp) && !ffi.is_null(res_p) && !ffi.is_null(buf) {
+                rc = int(c_getgrgid_r_dyn(fp, u32(gid), grp, buf, u64(buflen), res_p))
+                if rc == 0 && !ffi.is_null(ffi.read_ptr(res_p, 0)) {
+                    np := ffi.read_ptr(grp, 0)
+                    if !ffi.is_null(np) {
+                        found = ffi.string_from(np)
+                    }
+                }
+            }
+            if !ffi.is_null(buf) { ffi.free(buf) }
+            if !ffi.is_null(res_p) { ffi.free(res_p) }
+            if !ffi.is_null(grp) { ffi.free(grp) }
+        }
+        if found.len > 0 {
+            << found
+        }
+        if rc != 34 {
+            <-
+        }
+        buflen = buflen * 2
+    }
+    << ""
+}
+
+pub fn shell_fs_uid_name(uid int) string {
+    if xu_target_os() == 2 {
+        un := os.getenv("USERNAME")
+        if un.len > 0 { << un }
+        un2 := os.getenv("USER")
+        if un2.len > 0 { << un2 }
+        << "user"
+    }
+    nm := try_lookup_user_name(uid)
+    if nm.len > 0 { << nm }
+    if uid == os.getuid() {
+        env_u := os.getenv("USER")
+        if env_u.len > 0 { << env_u }
+        env_l := os.getenv("LOGNAME")
+        if env_l.len > 0 { << env_l }
+    }
+    pw_nm := scan_colon_id_file("/etc/passwd", uid)
+    if pw_nm.len > 0 { << pw_nm }
+    << str(uid)
+}
+
+pub fn shell_fs_gid_name(gid int) string {
+    if xu_target_os() == 2 {
+        << "Users"
+    }
+    nm := unix_lookup_gid_name(gid)
+    if nm.len > 0 { << nm }
+    gr_nm := scan_colon_id_file("/etc/group", gid)
+    if gr_nm.len > 0 { << gr_nm }
+    << str(gid)
+}
+
+pub fn shell_fs_format_mtimes(mtimes &[]int) []string {
+    $out := []string{}
+    if mtimes.len == 0 { << out }
+    loc := time.local()
+    now_t := time.now_time()
+    fmt_year := "Jan _2  2006"
+    fmt_time := "Jan _2 15:04"
+    for i in 0:mtimes.len {
+        ns := mtimes[i]
+        if ns <= 0 {
+            out.push("Jan  1  1970")
+        } else {
+            t := time.unix_from_ns(ns)
+            diff := now_t.sec - t.sec
+            if diff > 15768000 || diff < -3600 {
+                out.push(t.format_in(&fmt_year, &loc))
+            } else {
+                out.push(t.format_in(&fmt_time, &loc))
+            }
+        }
     }
     << out
 }

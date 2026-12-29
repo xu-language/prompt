@@ -4,11 +4,12 @@ pcore #prompt/core
 pi18n #prompt/i18n
 plat #prompt/platform
 prend #prompt/render
+#math
+#time
+#ui
+#ui/widgets
 
-const PREF_W = 440
-const PREF_H = 492
-
-fn draw_pill_btn(
+pub fn draw_pref_btn(
     raster $&plat.SwRaster,
     fonts $&prend.FontContext,
     theme &pcore.TermTheme,
@@ -19,259 +20,404 @@ fn draw_pill_btn(
     active bool,
     label string
 ) {
-    bg := pcore.sel_i(active, theme.accent_rgb, theme.surface_bg)
-    bdr := pcore.sel_i(active, pcore.XU_BRAND_GLOW, theme.border_rgb)
-    fg := pcore.sel_i(active, 0xFFFFFF, theme.fg_rgb)
-    raster.fill_rect(x, y, w, h, bg)
-    raster.draw_border(x, y, w, h, bdr)
-    tw := fonts.ui_text_width(11.5, &label)
-    tx := x + pcore.max_i(4, (w - tw) / 2)
-    _ := fonts.draw_ui_text(raster, tx, y + 4, 11.5, fg, 250, active, &label, x + 2, y + 1, x + w - 2, y + h - 1)
-}
-
-fn accent_swatch_colors() []int {
-    << [-1, 0xFF385C, 0x38BDF8, 0x10B981, 0xF59E0B, 0xA78BFA]
+    draw_pref_icon_btn(raster, fonts, theme, x, y, w, h, active, pcore.sel_i(active, ICON_CHECK, 0), label)
 }
 
 pub fn prefs_panel_bounds(win_w int, win_h int, out_x $&int, out_y $&int, out_w $&int, out_h $&int) {
-    pw := pcore.min_i(PREF_W, win_w - 24)
+    pw := pcore.min_i(PREF_W, win_w - 32)
     ph := pcore.min_i(PREF_H, win_h - 36)
     *out_w = pw
     *out_h = ph
-    *out_x = pcore.max_i(12, win_w - pw - 16)
-    *out_y = pcore.max_i(8, pcore.TITLEBAR_H + 6)
+    *out_x = (win_w - pw) / 2
+    *out_y = pcore.max_i(16, (win_h - ph) / 2)
 }
 
 pub fn render_prefs_drawer(
     raster $&plat.SwRaster,
     fonts $&prend.FontContext,
-    app &PromptApp
+    app $&PromptApp
 ) {
+    scrim_a := pcore.sel_i(app.cfg.background_opacity_pct < 100, pcore.sel_i(app.prefs_tab == 1, 20, 52), 130)
+    raster.fill_rect_alpha(0, 0, app.width, app.height, 0x000000, scrim_a)
     $px := 0
     $py := 0
     $pw := 0
     $ph := 0
     prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
-    th := &app.theme
+    prefs_ensure_built(app, pw, ph)
+    raster.draw_soft_shadow(px, py, pw, ph, 12)
+    card_a := pcore.sel_i(app.cfg.background_opacity_pct < 100, 238, 255)
+    s := $&app.prefs_ui.screen
+    c := $&app.prefs_ui.cache
+    prend.render_widget_screen(s, c, raster, fonts, px, py, card_a)
+}
 
-    raster.fill_rect_alpha(px + 4, py + 5, pw, ph, 0x000000, 120)
-    raster.fill_rect(px, py, pw, ph, th.elevated_bg)
-    raster.draw_border(px, py, pw, ph, th.accent_rgb)
-    raster.fill_rect(px, py, pw, 32, th.surface_bg)
-    raster.fill_rect(px, py + 31, pw, 1, th.border_rgb)
+fn prefs_seg_to_snap(idx int) int {
+    if idx == 1 { << pcore.SNAP_TOP }
+    if idx == 2 { << pcore.SNAP_BOTTOM }
+    if idx == 3 { << pcore.SNAP_LEFT }
+    if idx == 4 { << pcore.SNAP_RIGHT }
+    << pcore.SNAP_NONE
+}
 
-    ttl := pi18n.tr(app.locale, "prefs_title")
-    _ := fonts.draw_ui_text(raster, px + 14, py + 7, 12.5, th.fg_rgb, 255, true, &ttl, px + 8, py + 2, px + pw - 36, py + 30)
-    draw_pill_btn(raster, fonts, th, px + pw - 32, py + 5, 24, 22, false, "X")
-
-    lx := px + 14
-    // Section 1: Scene Profiles
-    s_prof := pi18n.tr(app.locale, "lbl_profile")
-    _ := fonts.draw_ui_text(raster, lx, py + 40, 11.5, th.muted_rgb, 240, true, &s_prof, lx, py + 36, px + pw - 14, py + 58)
-    profs := ["default", "coding", "presentation", "ops"]
-    for i in 0:4 {
-        bx := lx + i * 103
-        draw_pill_btn(raster, fonts, th, bx, py + 58, 97, 24, app.cfg.active_profile == profs[i], profs[i])
+fn prefs_handle_action(app $&PromptApp, act &widgets.Action) {
+    id := act.id
+    kind := act.kind
+    if kind == widgets.ACTION_NONE { << }
+    if id == app.prefs_ui.btn_close && kind == widgets.ACTION_ACTIVATE {
+        app.prefs_open = false
+        app.prefs_key_recording = -1
+        app.prefs_color_editing = false
+        app.needs_full_redraw = true
+        <<
+    }
+    if id == app.prefs_ui.tabs_nav && kind == widgets.ACTION_CHANGE {
+        ti := pcore.clamp_i(int(math.round(act.value)), 0, 4)
+        app.prefs_tab = ti
+        app.prefs_key_recording = -1
+        app.prefs_color_editing = false
+        if ti == 3 {
+            app.prefs_color_hex = pcore.format_hex_rgb(color_slot_current_rgb(&app.cfg, app.prefs_color_slot))
+        }
+        app.needs_full_redraw = true
+        <<
+    }
+    if id == app.prefs_ui.btn_copy_path && kind == widgets.ACTION_ACTIVATE {
+        cp := plat.platform_resolved_config_path(&app.cfg)
+        _ := plat.host_clipboard_set(&cp)
+        app.show_toast("config.xun", cp)
+        <<
+    }
+    if id == app.prefs_ui.btn_save && kind == widgets.ACTION_ACTIVATE {
+        _ := app.save_config_with_toast()
+        <<
     }
 
-    // Section 2: 6 Built-in Color Schemes
-    s_thm := pi18n.tr(app.locale, "lbl_theme")
-    _ := fonts.draw_ui_text(raster, lx, py + 92, 11.5, th.muted_rgb, 240, true, &s_thm, lx, py + 88, px + pw - 14, py + 110)
-    tnames := pcore.builtin_theme_names()
-    tlabels := ["Obsidian", "Paper", "Dracula", "Nord", "Solarized", "Gruvbox"]
-    for ti in 0:6 {
-        col := ti % 3
-        row := ti / 3
-        bx := lx + col * 138
-        by := py + 110 + row * 28
-        draw_pill_btn(raster, fonts, th, bx, by, 132, 24, app.cfg.theme_name == tnames[ti], tlabels[ti])
+    app.prefs_saved_flash = false
+    // Tab 0 (General)
+    if id == app.prefs_ui.seg_shell && kind == widgets.ACTION_CHANGE {
+        idx := int(math.round(act.value))
+        if idx == 0 {
+            app.cfg.shell_name = "xush"
+            app.cfg.shell_args = ""
+            app.show_toast("Default Shell", "xush")
+        } else {
+            app.cfg.shell_name = "system"
+            app.cfg.shell_args = "-l"
+            app.show_toast("Default Shell", "system PTY (-l)")
+        }
+        app.mark_config_changed()
+        <<
     }
-
-    // Section 3: Chrome Layout Mode (Full / Compact / Zen)
-    s_chr := pi18n.tr(app.locale, "lbl_chrome")
-    _ := fonts.draw_ui_text(raster, lx, py + 174, 11.5, th.muted_rgb, 240, true, &s_chr, lx, py + 170, px + pw - 14, py + 192)
-    clbls := ["Full", "Compact", "Zen"]
-    for ci in 0:3 {
-        draw_pill_btn(raster, fonts, th, lx + ci * 138, py + 192, 132, 24, app.cfg.chrome_style == ci, clbls[ci])
+    if id == app.prefs_ui.btn_respawn && kind == widgets.ACTION_ACTIVATE {
+        pi := app.active_pane_index()
+        if pi >= 0 {
+            app.panes[pi].respawn_shell(&app.cfg, app.active_cwd())
+            app.show_toast("Shell", "Respawned active pane with " + app.cfg.shell_name)
+            app.needs_full_redraw = true
+        }
+        <<
     }
-
-    // Section 4: Font Size & Line Height
-    s_fnt := pi18n.tr(app.locale, "lbl_font") + ": " + str(app.cfg.font_size) + "px · " + str(app.cfg.line_height_pct) + "%"
-    _ := fonts.draw_ui_text(raster, lx, py + 226, 11.5, th.muted_rgb, 240, true, &s_fnt, lx, py + 222, px + pw - 14, py + 244)
-    draw_pill_btn(raster, fonts, th, lx, py + 244, 62, 24, false, "A-")
-    draw_pill_btn(raster, fonts, th, lx + 68, py + 244, 62, 24, false, "A+")
-    lhs := [100, 115, 130]
-    lh_lbls := ["100%", "115%", "130%"]
-    for li in 0:3 {
-        draw_pill_btn(raster, fonts, th, lx + 144 + li * 90, py + 244, 84, 24, app.cfg.line_height_pct == lhs[li], lh_lbls[li])
+    if id == app.prefs_ui.seg_locale && kind == widgets.ACTION_CHANGE {
+        li := int(math.round(act.value))
+        if li == 0 { app.set_locale_tag("zh-CN") }
+        else if li == 1 { app.set_locale_tag("en-US") }
+        else { app.set_locale_tag("ja-JP") }
+        <<
     }
-
-    // Section 5: Padding & Inactive Split-Pane Dimming
-    s_pad := pi18n.tr(app.locale, "lbl_padding") + ": pad=" + str(app.cfg.window_padding_x) + "px · dim=" + str(app.cfg.pane_dim_inactive_pct) + "%"
-    _ := fonts.draw_ui_text(raster, lx, py + 278, 11.5, th.muted_rgb, 240, true, &s_pad, lx, py + 274, px + pw - 14, py + 296)
-    pads := [4, 10, 18]
-    pad_lbls := ["Pad 4", "Pad 10", "Pad 18"]
-    for pi in 0:3 {
-        draw_pill_btn(raster, fonts, th, lx + pi * 70, py + 296, 64, 24, app.cfg.window_padding_x == pads[pi], pad_lbls[pi])
+    if id == app.prefs_ui.seg_scrollbar && kind == widgets.ACTION_CHANGE {
+        app.cfg.scrollbar_mode = pcore.clamp_i(int(math.round(act.value)), 0, 2)
+        app.mark_config_changed()
+        <<
     }
-    dims := [0, 18, 32]
-    dim_lbls := ["Dim 0", "Dim 18", "Dim 32"]
-    for di in 0:3 {
-        draw_pill_btn(raster, fonts, th, lx + 218 + di * 66, py + 296, 60, 24, app.cfg.pane_dim_inactive_pct == dims[di], dim_lbls[di])
+    if id == app.prefs_ui.sel_scrollback && kind == widgets.ACTION_CHANGE {
+        caps := [2000, 10000, 50000]
+        ci := pcore.clamp_i(int(math.round(act.value)), 0, 2)
+        app.cfg.scrollback_lines = caps[ci]
+        app.propagate_config_to_panes()
+        <<
     }
-
-    // Section 6: Cursor Shape & Semantic Gutter / Statusbar Toggles
-    s_cur := pi18n.tr(app.locale, "lbl_cursor")
-    _ := fonts.draw_ui_text(raster, lx, py + 330, 11.5, th.muted_rgb, 240, true, &s_cur, lx, py + 326, px + pw - 14, py + 348)
-    c_lbls := ["Block", "Bar", "Line"]
-    for csi in 0:3 {
-        draw_pill_btn(raster, fonts, th, lx + csi * 68, py + 348, 62, 24, app.cfg.cursor_shape == csi, c_lbls[csi])
+    if id == app.prefs_ui.seg_osc52 && kind == widgets.ACTION_CHANGE {
+        o_vals := ["off", "write-only", "read-write"]
+        oi := pcore.clamp_i(int(math.round(act.value)), 0, 2)
+        app.cfg.osc52_mode = o_vals[oi]
+        app.propagate_config_to_panes()
+        <<
     }
-    draw_pill_btn(raster, fonts, th, lx + 214, py + 348, 94, 24, app.cfg.show_semantic_gutter, "OSC133")
-    draw_pill_btn(raster, fonts, th, lx + 314, py + 348, 96, 24, app.cfg.show_statusbar, "Status")
-
-    // Section 7: Tab Bar Position & Custom Accent Color Swatches
-    s_tba := pi18n.tr(app.locale, "lbl_tabbar_accent")
-    _ := fonts.draw_ui_text(raster, lx, py + 382, 11.5, th.muted_rgb, 240, true, &s_tba, lx, py + 378, px + pw - 14, py + 400)
-    tb_lbls := ["Top", "Bot", "Auto", "Hide"]
-    for tbi in 0:4 {
-        draw_pill_btn(raster, fonts, th, lx + tbi * 54, py + 400, 50, 24, app.cfg.tab_bar_mode == tbi, tb_lbls[tbi])
+    if id == app.prefs_ui.seg_opt_meta && kind == widgets.ACTION_CHANGE {
+        app.cfg.option_as_meta = int(math.round(act.value)) == 0
+        app.mark_config_changed()
+        <<
     }
-    swatches := accent_swatch_colors()
-    base_th := pcore.theme_by_name(&app.cfg.theme_name)
-    for swi in 0:6 {
-        sx := lx + 226 + swi * 31
-        sy := py + 401
-        col := pcore.sel_i(swatches[swi] < 0, base_th.accent_rgb, swatches[swi])
-        raster.fill_rect(sx, sy, 26, 22, col)
-        is_sel := app.cfg.custom_accent == swatches[swi]
-        bcol := pcore.sel_i(is_sel, 0xFFFFFF, th.border_rgb)
-        raster.draw_border(sx, sy, 26, 22, bcol)
-        if swi == 0 {
-            a_lbl := "A"
-            _ := fonts.draw_ui_text(raster, sx + 8, sy + 3, 11.0, 0xFFFFFF, 245, true, &a_lbl, sx, sy, sx + 26, sy + 22)
+    if kind == widgets.ACTION_CHANGE {
+        bval := act.value > 0.5
+        if id == app.prefs_ui.sw_blink {
+            app.cfg.cursor_blink = bval
+            app.mark_config_changed()
+            <<
+        }
+        if id == app.prefs_ui.sw_copy_sel {
+            app.cfg.copy_on_select = bval
+            app.mark_config_changed()
+            <<
+        }
+        if id == app.prefs_ui.sw_vbell {
+            app.cfg.visual_bell = bval
+            app.propagate_config_to_panes()
+            <<
+        }
+        if id == app.prefs_ui.sw_bold_bright {
+            app.cfg.bold_is_bright = bval
+            app.mark_config_changed()
+            <<
+        }
+        if id == app.prefs_ui.sw_paste_confirm {
+            app.cfg.confirm_multiline_paste = bval
+            app.mark_config_changed()
+            <<
+        }
+        if id == app.prefs_ui.sw_paste_san {
+            app.cfg.bracketed_paste_sanitize = bval
+            app.propagate_config_to_panes()
+            <<
+        }
+        if id == app.prefs_ui.sw_auto_close {
+            app.cfg.auto_close_session = bval
+            app.mark_config_changed()
+            <<
+        }
+        if id == app.prefs_ui.sw_timestamps {
+            app.cfg.show_timestamps = bval
+            app.mark_config_changed()
+            <<
+        }
+        if id == app.prefs_ui.sw_zle_hl {
+            app.cfg.zle_syntax_highlight = bval
+            app.propagate_config_to_panes()
+            <<
+        }
+        if id == app.prefs_ui.sw_zle_sug {
+            app.cfg.zle_autosuggest = bval
+            app.propagate_config_to_panes()
+            <<
+        }
+        if id == app.prefs_ui.sw_welcome {
+            app.cfg.xush_welcome = bval
+            app.propagate_config_to_panes()
+            <<
         }
     }
 
-    // Bottom Save Bar
-    save_lbl := pcore.sel_s(app.prefs_saved_flash, pi18n.tr(app.locale, "saved_ok"), pi18n.tr(app.locale, "btn_save"))
-    draw_pill_btn(raster, fonts, th, lx, py + 444, pw - 28, 30, true, save_lbl)
+    // Tab 1 (Appearance)
+    if id == app.prefs_ui.seg_chrome && kind == widgets.ACTION_CHANGE {
+        app.cfg.chrome_style = pcore.clamp_i(int(math.round(act.value)), 0, 2)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.seg_tabbar && kind == widgets.ACTION_CHANGE {
+        app.cfg.tab_bar_mode = pcore.clamp_i(int(math.round(act.value)), 0, 3)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.sw_pin && kind == widgets.ACTION_CHANGE {
+        app.set_always_on_top(act.value > 0.5)
+        <<
+    }
+    if id == app.prefs_ui.sw_magnet && kind == widgets.ACTION_CHANGE {
+        app.cfg.magnetic_snap = act.value > 0.5
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.seg_snap && kind == widgets.ACTION_CHANGE {
+        sm := prefs_seg_to_snap(int(math.round(act.value)))
+        app.request_window_snap(sm)
+        <<
+    }
+    if id == app.prefs_ui.sl_opacity && kind == widgets.ACTION_CHANGE {
+        app.cfg.background_opacity_pct = pcore.clamp_i(int(math.round(act.value)), 10, 100)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.sl_dim && kind == widgets.ACTION_CHANGE {
+        app.cfg.pane_dim_inactive_pct = pcore.clamp_i(int(math.round(act.value)), 0, 60)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.sel_font && kind == widgets.ACTION_CHANGE {
+        fams := app.available_font_families()
+        fi := pcore.clamp_i(int(math.round(act.value)), 0, pcore.max_i(0, fams.len - 1))
+        if fi < fams.len {
+            app.cfg.font_family = fams[fi] + ""
+            app.mark_config_changed()
+        }
+        <<
+    }
+    if id == app.prefs_ui.st_font_size && kind == widgets.ACTION_CHANGE {
+        app.cfg.font_size = pcore.clamp_i(int(math.round(act.value)), 10, 36)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.btn_typo_reset && kind == widgets.ACTION_ACTIVATE {
+        app.cfg.font_family = "JetBrains Mono"
+        app.cfg.font_size = 14
+        app.cfg.line_height_pct = 120
+        app.cfg.cell_width_pct = 100
+        app.cfg.window_padding_x = 12
+        app.cfg.window_padding_y = 10
+        app.cfg.pane_gap = 1
+        app.mark_config_changed()
+        app.show_toast("Typography", "Reset font & spacing to defaults")
+        <<
+    }
+    if id == app.prefs_ui.st_line_h && kind == widgets.ACTION_CHANGE {
+        app.cfg.line_height_pct = pcore.clamp_i(int(math.round(act.value)), 90, 180)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.st_cell_w && kind == widgets.ACTION_CHANGE {
+        app.cfg.cell_width_pct = pcore.clamp_i(int(math.round(act.value)), 85, 130)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.st_pad && kind == widgets.ACTION_CHANGE {
+        px_v := pcore.clamp_i(int(math.round(act.value)), 0, 48)
+        app.cfg.window_padding_x = px_v
+        app.cfg.window_padding_y = pcore.sel_i(px_v <= 2, px_v, px_v - 2)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.seg_cursor && kind == widgets.ACTION_CHANGE {
+        app.set_cursor_shape(int(math.round(act.value)))
+        <<
+    }
+    if id == app.prefs_ui.st_gap && kind == widgets.ACTION_CHANGE {
+        app.cfg.pane_gap = pcore.clamp_i(int(math.round(act.value)), 0, 12)
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.sw_gutter && kind == widgets.ACTION_CHANGE {
+        app.cfg.show_semantic_gutter = act.value > 0.5
+        app.mark_config_changed()
+        <<
+    }
+    if id == app.prefs_ui.sw_statusbar && kind == widgets.ACTION_CHANGE {
+        app.cfg.show_statusbar = act.value > 0.5
+        app.mark_config_changed()
+        <<
+    }
+    _ := prefs_handle_action_tabs234(app, act)
+}
+
+fn prefs_dispatch_event(app $&PromptApp, kind int, lx int, ly int, dx f64, dy f64, button int, buttons int, mods int) bool {
+    ev := make_widget_input_event(kind, lx, ly, dx, dy, button, buttons, mods)
+    actions := w_dispatch($&app.prefs_ui.screen, &ev)
+    for i in 0:actions.len {
+        prefs_handle_action(app, &actions[i])
+    }
+    if app.prefs_ui.built {
+        app.prefs_ui.last_cursor = pcore.CUR_ARROW
+        foc := app.prefs_ui.screen.focused()
+        app.prefs_color_editing = app.prefs_tab == 3 && foc == app.prefs_ui.inp_hex
+        if actions.len > 0 || app.prefs_ui.screen.is_dirty() {
+            app.needs_full_redraw = true
+            << true
+        }
+    }
+    << false
+}
+
+pub fn handle_prefs_pointer_down(app $&PromptApp, mx int, my int, btn int, mods int) bool {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    prefs_ensure_built(app, pw, ph)
+    lx := mx - px
+    ly := my - py
+    hit := w_hit($&app.prefs_ui.screen, f64(lx), f64(ly))
+    if !rect_contains(mx, my, px, py, pw, ph) && hit <= 0 {
+        app.prefs_open = false
+        app.prefs_key_recording = -1
+        app.prefs_color_editing = false
+        app.needs_full_redraw = true
+        << true
+    }
+    wbtn := pcore.sel_i(btn == 2, ui.BUTTON_RIGHT, ui.BUTTON_LEFT)
+    _ := prefs_dispatch_event(app, ui.EV_POINTER_DOWN, lx, ly, 0.0, 0.0, wbtn, 1, mods)
+    if app.prefs_open && app.prefs_tab == 3 {
+        if app.prefs_ui.screen.focused() == app.prefs_ui.inp_hex {
+            app.prefs_color_editing = true
+        }
+    }
+    app.needs_full_redraw = true
+    << true
+}
+
+pub fn handle_prefs_pointer_move(app $&PromptApp, mx int, my int, btns int, mods int) bool {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    prefs_ensure_built(app, pw, ph)
+    lx := mx - px
+    ly := my - py
+    hit := w_hit($&app.prefs_ui.screen, f64(lx), f64(ly))
+    if app.prefs_tab == 1 && (hit == app.prefs_ui.sl_opacity || hit == app.prefs_ui.sl_dim) {
+        app.prefs_ui.last_cursor = pcore.CUR_EW_RESIZE
+    } else if app.prefs_tab == 3 && hit == app.prefs_ui.inp_hex {
+        app.prefs_ui.last_cursor = pcore.CUR_TEXT
+    } else if hit > 0 && hit != app.prefs_ui.card_root && hit != app.prefs_ui.card_hdr && hit != app.prefs_ui.card_cfg_path {
+        app.prefs_ui.last_cursor = pcore.CUR_POINTER
+    } else {
+        app.prefs_ui.last_cursor = pcore.CUR_ARROW
+    }
+    << prefs_dispatch_event(app, ui.EV_POINTER_MOVE, lx, ly, 0.0, 0.0, 0, btns, mods)
+}
+
+pub fn handle_prefs_pointer_up(app $&PromptApp, mx int, my int, btn int, mods int) bool {
+    if !app.prefs_ui.built { << true }
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    wbtn := pcore.sel_i(btn == 2, ui.BUTTON_RIGHT, ui.BUTTON_LEFT)
+    _ := prefs_dispatch_event(app, ui.EV_POINTER_UP, mx - px, my - py, 0.0, 0.0, wbtn, 0, mods)
+    app.needs_full_redraw = true
+    << true
+}
+
+pub fn handle_prefs_wheel(app $&PromptApp, mx int, my int, delta int) bool {
+    if !app.prefs_ui.built { << false }
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    dy := f64(delta) * -18.0
+    << prefs_dispatch_event(app, ui.EV_POINTER_SCROLL, mx - px, my - py, 0.0, dy, 0, 0, 0)
+}
+
+pub fn prefs_widget_tick(app $&PromptApp) bool {
+    if !app.prefs_ui.built { << false }
+    w_advance($&app.prefs_ui.screen, time.instant())
+    actions := app.prefs_ui.screen.take_actions()
+    for i in 0:actions.len {
+        prefs_handle_action(app, &actions[i])
+    }
+    if actions.len > 0 || app.prefs_ui.screen.is_dirty() {
+        app.needs_full_redraw = true
+        << true
+    }
+    << false
 }
 
 pub fn handle_prefs_click(app $&PromptApp, mx int, my int) bool {
-    $px := 0
-    $py := 0
-    $pw := 0
-    $ph := 0
-    prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
-    if mx < px || mx >= px + pw || my < py || my >= py + ph {
-        app.prefs_open = false
-        app.needs_full_redraw = true
-        << true
-    }
-    if mx >= px + pw - 34 && my <= py + 30 {
-        app.prefs_open = false
-        app.needs_full_redraw = true
-        << true
-    }
-    lx := px + 14
-    app.prefs_saved_flash = false
-
-    if my >= py + 58 && my <= py + 82 {
-        profs := ["default", "coding", "presentation", "ops"]
-        idx := (mx - lx) / 103
-        if idx >= 0 && idx < 4 { _ := app.apply_profile(profs[idx]) }
-        << true
-    }
-    if my >= py + 110 && my <= py + 164 {
-        col := (mx - lx) / 138
-        row := (my - (py + 110)) / 28
-        ti := row * 3 + col
-        tnames := pcore.builtin_theme_names()
-        if col >= 0 && col < 3 && ti >= 0 && ti < tnames.len {
-            app.set_theme_by_name(tnames[ti])
-        }
-        << true
-    }
-    if my >= py + 192 && my <= py + 216 {
-        ci := (mx - lx) / 138
-        if ci >= 0 && ci < 3 {
-            app.cfg.chrome_style = ci
-            app.needs_full_redraw = true
-        }
-        << true
-    }
-    if my >= py + 244 && my <= py + 268 {
-        if mx >= lx && mx < lx + 64 {
-            app.adjust_font_size(-1)
-        } else if mx >= lx + 68 && mx < lx + 132 {
-            app.adjust_font_size(1)
-        } else if mx >= lx + 144 {
-            li := (mx - (lx + 144)) / 90
-            lhs := [100, 115, 130]
-            if li >= 0 && li < 3 {
-                app.cfg.line_height_pct = lhs[li]
-                app.needs_full_redraw = true
-            }
-        }
-        << true
-    }
-    if my >= py + 296 && my <= py + 320 {
-        if mx < lx + 212 {
-            pi := (mx - lx) / 70
-            pads := [4, 10, 18]
-            if pi >= 0 && pi < 3 {
-                app.cfg.window_padding_x = pads[pi]
-                app.cfg.window_padding_y = pcore.max_i(2, pads[pi] - 2)
-                app.needs_full_redraw = true
-            }
-        } else {
-            di := (mx - (lx + 218)) / 66
-            dims := [0, 18, 32]
-            if di >= 0 && di < 3 {
-                app.cfg.pane_dim_inactive_pct = dims[di]
-                app.needs_full_redraw = true
-            }
-        }
-        << true
-    }
-    if my >= py + 348 && my <= py + 372 {
-        if mx < lx + 206 {
-            csi := (mx - lx) / 68
-            if csi >= 0 && csi < 3 { app.set_cursor_shape(csi) }
-        } else if mx >= lx + 214 && mx < lx + 310 {
-            app.cfg.show_semantic_gutter = !app.cfg.show_semantic_gutter
-            app.needs_full_redraw = true
-        } else if mx >= lx + 314 && mx < lx + 412 {
-            app.cfg.show_statusbar = !app.cfg.show_statusbar
-            app.needs_full_redraw = true
-        }
-        << true
-    }
-    if my >= py + 400 && my <= py + 425 {
-        if mx < lx + 220 {
-            tbi := (mx - lx) / 54
-            if tbi >= 0 && tbi < 4 {
-                app.cfg.tab_bar_mode = tbi
-                app.needs_full_redraw = true
-            }
-        } else {
-            swi := (mx - (lx + 226)) / 31
-            swatches := accent_swatch_colors()
-            if swi >= 0 && swi < 6 {
-                app.cfg.custom_accent = swatches[swi]
-                app.theme = pcore.resolve_effective_theme(&app.cfg)
-                app.needs_full_redraw = true
-            }
-        }
-        << true
-    }
-    if my >= py + 444 && my <= py + 476 {
-        if plat.platform_save_config(&app.cfg) {
-            app.prefs_saved_flash = true
-            app.needs_full_redraw = true
-        }
-        << true
+    _ := handle_prefs_pointer_down(app, mx, my, 1, 0)
+    if app.prefs_open {
+        _ := handle_prefs_pointer_up(app, mx, my, 1, 0)
     }
     << true
 }

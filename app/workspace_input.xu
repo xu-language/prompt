@@ -4,283 +4,275 @@ pcore #prompt/core
 plat #prompt/platform
 prend #prompt/render
 
-// Workspace Keyboard, Command Palette, Mouse Selection, Hyperlink & Split-Divider Input Handlers
-
-pub fn (a $&PromptApp) handle_key_down(key int, mods int) bool {
-    a.cursor_phase_on = true
-    a.blink_tick = 0
-    has_cmd := (mods & pcore.MOD_CMD) != 0 || (xu_target_os() != plat.PLAT_MACOS && (mods & pcore.MOD_CTRL) != 0 && (mods & pcore.MOD_SHIFT) != 0)
-    has_shift := (mods & pcore.MOD_SHIFT) != 0
-    klow := pcore.sel_i(key >= 65 && key <= 90, key + 32, key)
-
-    // Cmd+Shift+P: Toggle Fuzzy Command Palette
-    if has_cmd && has_shift && klow == 112 {
-        a.palette_open = !a.palette_open
-        a.palette_query = ""
-        a.palette_sel = 0
-        if a.palette_open { a.prefs_open = false }
-        a.needs_full_redraw = true
-        << true
-    }
-
-    if a.palette_open {
-        items := filter_palette_actions(&a.palette_query)
-        if key == 27 {
-            a.palette_open = false
-            a.needs_full_redraw = true
-            << true
-        }
-        if key == pcore.KEY_UP {
-            if items.len > 0 {
-                a.palette_sel = (a.palette_sel + items.len - 1) % items.len
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if key == pcore.KEY_DOWN {
-            if items.len > 0 {
-                a.palette_sel = (a.palette_sel + 1) % items.len
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if key == 13 {
-            if items.len > 0 {
-                idx := pcore.clamp_i(a.palette_sel, 0, items.len - 1)
-                act_id := items[idx].id + ""
-                a.palette_open = false
-                execute_palette_action(a, &act_id)
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if key == 8 || key == 127 {
-            if a.palette_query.len > 0 {
-                a.palette_query = (&a.palette_query)[0 : a.palette_query.len - 1]
-                a.palette_sel = 0
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        << true
-    }
-
-    if ((mods & pcore.MOD_CMD) != 0 || has_cmd) && klow == a.cfg.keys.prefs_key {
-        a.prefs_open = !a.prefs_open
-        a.prefs_saved_flash = false
-        a.needs_full_redraw = true
-        << true
-    }
-    if a.prefs_open && key == 27 {
-        a.prefs_open = false
-        a.needs_full_redraw = true
-        << true
-    }
-
-    if ((mods & pcore.MOD_CMD) != 0 || has_cmd) && (klow == a.cfg.keys.search_key || klow == 114) {
-        a.search_open = !a.search_open
-        if !a.search_open {
-            pi := a.active_pane_index()
-            if pi >= 0 { a.panes[pi].search_hit_abs = -1 }
-        }
-        a.needs_full_redraw = true
-        << true
-    }
-
-    if a.search_open {
-        if key == 27 {
-            a.search_open = false
-            pi := a.active_pane_index()
-            if pi >= 0 { a.panes[pi].search_hit_abs = -1 }
-            a.needs_full_redraw = true
-            << true
-        }
-        if key == 13 {
-            if a.search_hits.len > 0 {
-                if has_shift {
-                    a.search_hit_idx = (a.search_hit_idx + 1) % a.search_hits.len
-                } else {
-                    a.search_hit_idx = (a.search_hit_idx + a.search_hits.len - 1) % a.search_hits.len
-                }
-                a.jump_to_search_hit()
-            }
-            << true
-        }
-        if key == 8 || key == 127 {
-            if a.search_query.len > 0 {
-                a.search_query = (&a.search_query)[0 : a.search_query.len - 1]
-                a.update_search_hits()
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        << true
-    }
-
-    if (mods & pcore.MOD_CMD) != 0 || has_cmd {
-        if klow == 113 { // Cmd+Q
-            a.request_exit = true
-            << true
-        }
-        if klow == 119 { // Cmd+W: Close active pane or tab
-            _ := a.close_active_pane_or_tab()
-            << true
-        }
-        if has_shift && key == 13 { // Cmd+Shift+Enter: Toggle Pane Zoom
-            a.toggle_pane_zoom()
-            << true
-        }
-        if has_shift && klow == 105 { // Cmd+Shift+I: Toggle Broadcast Input
-            a.broadcast_input = !a.broadcast_input
-            a.show_toast("Prompt", pcore.sel_s(a.broadcast_input, "Broadcast Input Enabled", "Broadcast Input Disabled"))
-            a.needs_full_redraw = true
-            << true
-        }
-        if klow == 99 { // Cmd+C (copy selection) or Cmd+Shift+C (copy last OSC 133 output)
-            if has_shift {
-                _ := a.copy_last_command_output()
-                << true
-            }
-            pi := a.active_pane_index()
-            if pi >= 0 && a.panes[pi].term.grid.sel_active {
-                sel_txt := a.panes[pi].selected_text()
-                if sel_txt.len > 0 {
-                    _ := plat.host_clipboard_set(&sel_txt)
-                    a.show_toast("Clipboard", "Copied selection (" + str(sel_txt.len) + " bytes)")
-                }
-                << true
-            }
-        }
-        if key == 61 || key == 43 {
-            a.adjust_font_size(1)
-            << true
-        }
-        if key == 45 {
-            a.adjust_font_size(-1)
-            << true
-        }
-        if key == 48 {
-            a.adjust_font_size(0)
-            << true
-        }
-        if has_shift && klow == a.cfg.keys.zen_key {
-            a.cfg.chrome_style = pcore.sel_i(a.cfg.chrome_style == pcore.CHROME_ZEN, pcore.CHROME_FULL, pcore.CHROME_ZEN)
-            a.needs_full_redraw = true
-            << true
-        }
-        if klow == a.cfg.keys.new_tab_key {
-            if has_shift { a.toggle_theme() }
-            else { a.new_tab() }
-            << true
-        }
-        if klow == a.cfg.keys.split_pane_key {
-            _ := a.split_active_pane(!has_shift)
-            << true
-        }
-        if key == 93 || key == 91 {
-            a.cycle_pane_focus()
-            << true
-        }
-        if key == pcore.KEY_UP {
-            pi := a.active_pane_index()
-            if pi >= 0 && a.panes[pi].term.jump_prev_mark() {
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if key == pcore.KEY_DOWN {
-            pi := a.active_pane_index()
-            if pi >= 0 && a.panes[pi].term.jump_next_mark() {
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if klow == a.cfg.keys.clear_key {
-            pi := a.active_pane_index()
-            if pi >= 0 {
-                a.panes[pi].term.grid.erase_in_display(2)
-                a.panes[pi].term.grid.erase_in_display(3)
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if klow == 118 {
-            clip := plat.host_clipboard_get()
-            if clip.len > 0 {
-                _ := a.dispatch_paste(&clip)
-            }
-            << true
-        }
-        if key >= 49 && key <= 57 {
-            t_idx := key - 49
-            if t_idx < a.tabs.len {
-                a.active_tab = t_idx
-                a.sync_focus_flags()
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-    }
-
-    << a.dispatch_key_to_panes(key, mods)
-}
-
-pub fn (a $&PromptApp) handle_text_input(txt &string) bool {
-    a.cursor_phase_on = true
-    a.blink_tick = 0
-    if a.palette_open {
-        a.palette_query = a.palette_query + *txt
-        a.palette_sel = 0
-        a.needs_full_redraw = true
-        << true
-    }
-    if a.search_open {
-        a.search_query = a.search_query + *txt
-        a.update_search_hits()
-        a.needs_full_redraw = true
-        << true
-    }
-    << a.dispatch_text_to_panes(txt)
-}
+// Workspace Pointer, Hover Cursor, Chrome, Status Bar Pills & Split-Divider Routing.
 
 pub fn (a &PromptApp) hover_cursor_shape(px int, py int) int {
-    if a.palette_open || a.prefs_open { << pcore.CUR_ARROW }
+    if a.prefs_open {
+        if a.prefs_ui.built { << a.prefs_ui.last_cursor }
+        << pcore.CUR_ARROW
+    }
+    if a.palette_open || a.ctx_menu_open || a.paste_dlg_open || a.snap_menu_open { << pcore.CUR_ARROW }
     if a.drag_divider_idx >= 0 {
         if a.drag_divider_vert { << pcore.CUR_EW_RESIZE }
         << pcore.CUR_NS_RESIZE
     }
     for i in 0:a.dividers.len {
         dv := &a.dividers[i]
-        if px >= dv.x && px < dv.x + dv.w && py >= dv.y && py < dv.y + dv.h {
+        if rect_contains(px, py, dv.x, dv.y, dv.w, dv.h) {
             << pcore.sel_i(dv.vertical, pcore.CUR_EW_RESIZE, pcore.CUR_NS_RESIZE)
         }
+    }
+    if a.cfg.chrome_style != pcore.CHROME_ZEN && py >= 6 && py < pcore.TITLEBAR_H - 4 {
+        if titlebar_button_index_at(a.width, px, py) >= 0 { << pcore.CUR_POINTER }
+        if plat.platform_has_left_controls() && !plat.host_desktop_has_native_traffic_lights() && px >= 12 && px < 80 {
+            << pcore.CUR_POINTER
+        }
+        if a.cfg.chrome_style == pcore.CHROME_COMPACT && px >= 84 && px < a.width - 268 && tab_strip_hover_hit(a, px, 84) {
+            << pcore.CUR_POINTER
+        }
+    }
+    if a.is_tabbar_visible() {
+        tb_y := pcore.sel_i(a.cfg.tab_bar_mode == pcore.TABBAR_BOTTOM,
+                            a.height - pcore.sel_i(a.is_statusbar_visible(), pcore.STATUSBAR_H, 0) - pcore.TABBAR_H,
+                            pcore.TITLEBAR_H)
+        if py >= tb_y && py < tb_y + pcore.TABBAR_H {
+            << pcore.sel_i(tab_strip_hover_hit(a, px, 8), pcore.CUR_POINTER, pcore.CUR_ARROW)
+        }
+    }
+    if a.search_open {
+        $sx := 0
+        $sy := 0
+        $sw := 0
+        search_bar_bounds(a.width, a.chrome_top_height(), $&sx, $&sy, $&sw)
+        if rect_contains(px, py, sx + sw - 114, sy + 5, 108, 22) { << pcore.CUR_POINTER }
+    }
+    if a.is_statusbar_visible() && py >= a.height - pcore.STATUSBAR_H {
+        if statusbar_pill_at(a.width, px) >= 0 { << pcore.CUR_POINTER }
+        pi := a.active_pane_index()
+        has_mode := a.broadcast_input || (pi >= 0 && a.panes[pi].read_only) || (a.tabs.len > 0 && a.tabs[a.active_tab].zoomed_pane_id > 0)
+        if has_mode && px >= 92 && px < 174 { << pcore.CUR_POINTER }
+        ps_x := pcore.sel_i(has_mode, 182, 94)
+        if (a.cfg.always_on_top || a.cfg.window_snap != pcore.SNAP_NONE) && px >= ps_x && px < ps_x + 74 {
+            << pcore.CUR_POINTER
+        }
+        << pcore.CUR_ARROW
+    }
+    if a.is_toolbelt_visible() && px >= a.width - TOOLBELT_W {
+        top_y := a.chrome_top_height()
+        if py >= top_y && py < top_y + 62 { << pcore.CUR_POINTER }
+        << pcore.CUR_ARROW
     }
     if py < a.chrome_top_height() || py >= a.height - a.chrome_bottom_height() {
         << pcore.CUR_ARROW
     }
+    if (a.hover_mods & (pcore.MOD_CMD | pcore.MOD_CTRL)) != 0 && a.tabs.len > 0 {
+        ids := a.visible_tab_pane_ids(a.active_tab)
+        style := prend.pane_style_from_config(&a.cfg, ids.len > 1)
+        for i in 0:ids.len {
+            pi := a.find_pane_index(ids[i])
+            if pi >= 0 && rect_contains(px, py, a.panes[pi].x, a.panes[pi].y, a.panes[pi].w, a.panes[pi].h) {
+                if a.panes[pi].smart_link_at_pixel(px, py, 8, 18, &style).len > 0 {
+                    << pcore.CUR_POINTER
+                }
+            }
+        }
+    }
     << pcore.CUR_TEXT
 }
 
+fn tab_strip_hover_hit(a &PromptApp, px int, start_x int) bool {
+    if a.tab_hit_xs.len == a.tabs.len && a.tab_hit_ws.len == a.tabs.len && a.tab_hit_start_x == start_x {
+        for i in 0:a.tab_hit_xs.len {
+            if px >= a.tab_hit_xs[i] && px < a.tab_hit_xs[i] + a.tab_hit_ws[i] { << true }
+        }
+        if a.tab_plus_hit_x > 0 && px >= a.tab_plus_hit_x && px < a.tab_plus_hit_x + 24 { << true }
+    }
+    << false
+}
+
+fn ensure_tab_hit_boxes(a $&PromptApp, start_x int) {
+    if a.tab_hit_xs.len == a.tabs.len && a.tab_hit_ws.len == a.tabs.len && a.tab_hit_start_x == start_x {
+        <<
+    }
+    compact := start_x > 20
+    pad_base := pcore.sel_i(compact, 48, 56)
+    min_w := pcore.sel_i(compact, 88, 96)
+    max_w := pcore.sel_i(compact, 176, 212)
+    right_lim := a.width - pcore.sel_i(compact, 268, 8)
+    avail_w := pcore.max_i(96, right_lim - start_x - 34)
+    $raw_ws := []int{}
+    $sum_w := 0
+    for ti in 0:a.tabs.len {
+        tlbl := a.resolved_tab_title(ti)
+        tw_txt := estimate_tab_text_width(&tlbl)
+        badge_extra := pcore.sel_i(a.tab_has_badge(ti), 20, 0)
+        tw := pcore.clamp_i(tw_txt + pad_base + badge_extra, min_w, max_w)
+        raw_ws.push(tw)
+        sum_w += tw
+    }
+    gaps := pcore.max_i(0, a.tabs.len - 1) * 4
+    if sum_w + gaps > avail_w && a.tabs.len > 0 {
+        budget := pcore.max_i(68 * a.tabs.len, avail_w - gaps)
+        if sum_w < 1 { sum_w = 1 }
+        for ti in 0:raw_ws.len {
+            raw_ws[ti] = pcore.max_i(68, (raw_ws[ti] * budget) / sum_w)
+        }
+    }
+    $hit_xs := []int{}
+    $hit_ws := []int{}
+    $tx := start_x
+    for ti in 0:raw_ws.len {
+        tw := raw_ws[ti]
+        if ti > 0 && tx + tw > right_lim - 28 { <- }
+        hit_xs.push(tx)
+        hit_ws.push(tw)
+        tx += tw + 4
+    }
+    a.tab_hit_xs = hit_xs
+    a.tab_hit_ws = hit_ws
+    a.tab_hit_start_x = start_x
+    a.tab_plus_hit_x = tx + 4
+}
+
+fn handle_tab_strip_click(a $&PromptApp, px int, btn int, mods int, start_x int) bool {
+    ensure_tab_hit_boxes(a, start_x)
+    for idx in 0:a.tab_hit_xs.len {
+        tx0 := a.tab_hit_xs[idx]
+        tw := a.tab_hit_ws[idx]
+        if px >= tx0 && px < tx0 + tw {
+            close_cx := tx0 + tw - 14
+            if btn == 4 || (px >= close_cx - 9 && px < close_cx + 9) {
+                _ := a.close_tab_at(idx)
+                << true
+            }
+            if a.click_streak == 2 {
+                a.tab_rename_idx = idx
+                a.tab_rename_buf = pcore.sel_s(a.tabs[idx].custom_title, a.tabs[idx].title + "", a.resolved_tab_title(idx))
+                a.needs_full_redraw = true
+                << true
+            }
+            a.active_tab = idx
+            a.sync_focus_flags()
+            a.needs_full_redraw = true
+            << true
+        }
+    }
+    if a.tab_plus_hit_x > 0 && px >= a.tab_plus_hit_x && px < a.tab_plus_hit_x + 24 {
+        if (mods & pcore.MOD_SHIFT) != 0 {
+            alt_sh := pcore.sel_s(pcore.to_lower_ascii(&a.cfg.shell_name) == "xush", "system", "xush")
+            a.new_tab_with_shell(alt_sh)
+        } else {
+            a.new_tab()
+        }
+        << true
+    }
+    << false
+}
+
+fn handle_statusbar_click(a $&PromptApp, px int) bool {
+    sp := statusbar_pill_at(a.width, px)
+    if sp == 0 {
+        a.toggle_theme()
+        << true
+    }
+    if sp == 1 {
+        a.toggle_quick_opacity()
+        << true
+    }
+    if sp == 2 {
+        a.adjust_font_size(0)
+        << true
+    }
+    if sp == 3 {
+        if a.toolbelt_open && a.toolbelt_tab == 0 {
+            a.toolbelt_open = false
+        } else {
+            a.toolbelt_open = true
+            a.toolbelt_tab = 0
+            a.toolbelt_scroll = 0
+        }
+        a.needs_full_redraw = true
+        << true
+    }
+    pi := a.active_pane_index()
+    is_ro := pi >= 0 && a.panes[pi].read_only
+    is_zoom := a.tabs.len > 0 && a.tabs[a.active_tab].zoomed_pane_id > 0
+    if (a.broadcast_input || is_ro || is_zoom) && px >= 92 && px < 174 {
+        if a.broadcast_input {
+            a.broadcast_input = false
+            a.needs_full_redraw = true
+        } else if is_ro {
+            a.toggle_active_pane_readonly()
+        } else if is_zoom {
+            a.toggle_pane_zoom()
+        }
+        << true
+    }
+    has_mode := a.broadcast_input || is_ro || is_zoom
+    ps_x := pcore.sel_i(has_mode, 182, 94)
+    if (a.cfg.always_on_top || a.cfg.window_snap != pcore.SNAP_NONE) && px >= ps_x && px < ps_x + 74 {
+        if a.cfg.always_on_top { a.set_always_on_top(false) }
+        else { a.request_window_snap(pcore.SNAP_NONE) }
+        << true
+    }
+    if px >= ps_x && px < a.width - 324 && pi >= 0 {
+        cwd := a.active_cwd()
+        if cwd.len > 0 {
+            _ := plat.host_clipboard_set(&cwd)
+            a.show_toast("CWD Copied", cwd)
+        }
+    }
+    << true
+}
+
 pub fn (a $&PromptApp) handle_pointer_down_ex(px int, py int, btn int, mods int, cell_w int, cell_h int) bool {
-    // Dismiss active toast on click
+    if a.paste_dlg_open { << handle_paste_dialog_click(a, px, py) }
+    if a.palette_open { << handle_palette_click(a, px, py) }
+    if a.prefs_open { << handle_prefs_pointer_down(a, px, py, btn, mods) }
+    if a.ctx_menu_open { << handle_context_menu_click(a, px, py) }
+    if a.snap_menu_open { << handle_snap_pointer_down(a, px, py, btn, mods) }
     if a.toast_ticks > 0 {
-        tw := pcore.min_i(360, a.width - 32)
+        tw := pcore.min_i(380, a.width - 32)
         tx := a.width - tw - 16
-        ty := a.chrome_top_height() + 12
-        if px >= tx && px < tx + tw && py >= ty && py < ty + 52 {
+        ty := a.chrome_top_height() + pcore.sel_i(a.search_open, 48, 12)
+        if rect_contains(px, py, tx, ty, tw, 52) {
             a.toast_ticks = 0
             a.needs_full_redraw = true
             << true
         }
     }
-    if a.palette_open {
-        << handle_palette_click(a, px, py)
-    }
-    if a.prefs_open {
-        << handle_prefs_click(a, px, py)
+    if a.is_toolbelt_visible() && handle_toolbelt_click(a, px, py) { << true }
+
+    if a.search_open {
+        $sx := 0
+        $sy := 0
+        $sw := 0
+        search_bar_bounds(a.width, a.chrome_top_height(), $&sx, $&sy, $&sw)
+        if rect_contains(px, py, sx, sy, sw, 32) {
+            if px >= sx + sw - 114 && px < sx + sw - 90 {
+                a.search_case_sensitive = !a.search_case_sensitive
+                a.update_search_hits()
+                a.needs_full_redraw = true
+            } else if px >= sx + sw - 84 && px < sx + sw - 62 && a.search_hits.len > 0 {
+                a.search_hit_idx = (a.search_hit_idx + a.search_hits.len - 1) % a.search_hits.len
+                a.jump_to_search_hit()
+            } else if px >= sx + sw - 58 && px < sx + sw - 36 && a.search_hits.len > 0 {
+                a.search_hit_idx = (a.search_hit_idx + 1) % a.search_hits.len
+                a.jump_to_search_hit()
+            } else if px >= sx + sw - 32 && px < sx + sw - 10 {
+                a.search_open = false
+                pi := a.active_pane_index()
+                if pi >= 0 { a.panes[pi].search_hit_abs = -1 }
+                a.needs_full_redraw = true
+            }
+            << true
+        }
     }
 
-    // Track multi-click sequence (double-click word / triple-click line)
+    if a.is_statusbar_visible() && py >= a.height - pcore.STATUSBAR_H {
+        << handle_statusbar_click(a, px)
+    }
+
     dx := pcore.sel_i(px >= a.last_click_x, px - a.last_click_x, a.last_click_x - px)
     dy := pcore.sel_i(py >= a.last_click_y, py - a.last_click_y, a.last_click_y - py)
     if a.click_age_ticks <= 28 && dx <= 6 && dy <= 6 {
@@ -292,52 +284,63 @@ pub fn (a $&PromptApp) handle_pointer_down_ex(px int, py int, btn int, mods int,
     a.last_click_x = px
     a.last_click_y = py
 
-    // Titlebar buttons & Compact inline tabs
     if a.cfg.chrome_style != pcore.CHROME_ZEN && py >= 6 && py < pcore.TITLEBAR_H - 4 {
-        if px >= a.width - 232 && px < a.width - 198 {
+        if plat.platform_has_left_controls() && !plat.host_desktop_has_native_traffic_lights() && px >= 12 && px < 80 {
+            if px < 32 { a.request_exit = true }
+            else if px < 56 { a.want_window_minimize = true }
+            else { a.want_window_maximize = true }
+            << true
+        }
+        bi := titlebar_button_index_at(a.width, px, py)
+        if bi == 0 {
+            a.toggle_always_on_top()
+            << true
+        }
+        if bi == 1 {
+            if btn == 2 || (mods & pcore.MOD_SHIFT) != 0 {
+                a.snap_menu_open = false
+                a.request_window_snap(pcore.SNAP_TOP)
+            } else {
+                a.snap_menu_open = !a.snap_menu_open
+                a.needs_full_redraw = true
+            }
+            << true
+        }
+        if bi == 2 {
             a.palette_open = !a.palette_open
             a.palette_query = ""
             a.palette_sel = 0
             a.needs_full_redraw = true
             << true
         }
-        if px >= a.width - 194 && px < a.width - 160 {
-            _ := a.split_active_pane(true)
+        if bi == 3 {
+            is_vert := !(btn == 2 || (mods & pcore.MOD_SHIFT) != 0)
+            _ := a.split_active_pane(is_vert)
             << true
         }
-        if px >= a.width - 156 && px < a.width - 122 {
-            _ := a.split_active_pane(false)
-            << true
-        }
-        if px >= a.width - 118 && px < a.width - 84 {
+        if bi == 4 {
             a.search_open = !a.search_open
             a.needs_full_redraw = true
             << true
         }
-        if px >= a.width - 80 && px < a.width - 46 {
-            a.toggle_theme()
+        if bi == 5 {
+            a.toolbelt_open = !a.toolbelt_open
+            a.needs_full_redraw = true
             << true
         }
-        if px >= a.width - 42 && px < a.width - 8 {
+        if bi == 6 {
             a.prefs_open = !a.prefs_open
             a.prefs_saved_flash = false
             a.needs_full_redraw = true
             << true
         }
-        if a.cfg.chrome_style == pcore.CHROME_COMPACT && px >= 84 && px < a.width - 240 {
-            tab_w := 124
-            idx := (px - 84) / tab_w
-            if idx >= 0 && idx < a.tabs.len {
-                a.active_tab = idx
-                a.sync_focus_flags()
-                a.needs_full_redraw = true
-                << true
-            }
-            plus_x := 84 + a.tabs.len * tab_w
-            if px >= plus_x && px <= plus_x + 28 {
-                a.new_tab()
-                << true
-            }
+        if a.cfg.chrome_style == pcore.CHROME_COMPACT && px >= 84 && px < a.width - 268 {
+            if handle_tab_strip_click(a, px, btn, mods, 84) { << true }
+        }
+        if btn == 1 && py < pcore.TITLEBAR_H && px >= 78 && px < a.width - 268 {
+            if a.click_streak == 2 { a.want_window_maximize = true }
+            else { a.want_window_drag = true }
+            << true
         }
     }
 
@@ -346,26 +349,42 @@ pub fn (a $&PromptApp) handle_pointer_down_ex(px int, py int, btn int, mods int,
                             a.height - pcore.sel_i(a.is_statusbar_visible(), pcore.STATUSBAR_H, 0) - pcore.TABBAR_H,
                             pcore.TITLEBAR_H)
         if py >= tb_y && py < tb_y + pcore.TABBAR_H {
-            tab_w := 148
-            idx := (px - 8) / tab_w
-            if idx >= 0 && idx < a.tabs.len {
-                a.active_tab = idx
-                a.sync_focus_flags()
-                a.needs_full_redraw = true
-                << true
-            }
-            plus_x := 8 + a.tabs.len * tab_w
-            if px >= plus_x && px <= plus_x + 32 {
-                a.new_tab()
-                << true
-            }
+            if handle_tab_strip_click(a, px, btn, mods, 8) { << true }
         }
     }
 
-    // Check split-pane divider drag start
+    body_right := pcore.sel_i(a.is_toolbelt_visible(), a.width - TOOLBELT_W, a.width)
+    if btn == 2 && px < body_right && py >= a.chrome_top_height() && py < a.height - a.chrome_bottom_height() {
+        $found_link := ""
+        if a.tabs.len > 0 {
+            ids := a.visible_tab_pane_ids(a.active_tab)
+            style := prend.pane_style_from_config(&a.cfg, ids.len > 1)
+            for i in 0:ids.len {
+                pi := a.find_pane_index(ids[i])
+                if pi >= 0 && rect_contains(px, py, a.panes[pi].x, a.panes[pi].y, a.panes[pi].w, a.panes[pi].h) {
+                    found_link = a.panes[pi].smart_link_at_pixel(px, py, cell_w, cell_h, &style)
+                }
+            }
+        }
+        a.ctx_menu_link = found_link
+        a.ctx_menu_open = true
+        a.ctx_menu_x = px
+        a.ctx_menu_y = py
+        a.needs_full_redraw = true
+        << true
+    }
+
     for di in 0:a.dividers.len {
         dv := a.dividers[di]
-        if px >= dv.x && px < dv.x + dv.w && py >= dv.y && py < dv.y + dv.h {
+        if rect_contains(px, py, dv.x, dv.y, dv.w, dv.h) {
+            if a.click_streak == 2 && a.tabs.len > 0 {
+                ti := a.active_tab
+                if dv.node_idx >= 0 && dv.node_idx < a.tabs[ti].nodes.len && !a.tabs[ti].nodes[dv.node_idx].is_leaf {
+                    a.tabs[ti].nodes[dv.node_idx].ratio_permille = 500
+                    a.needs_full_redraw = true
+                    << true
+                }
+            }
             a.drag_divider_idx = di
             a.drag_divider_node = dv.node_idx
             a.drag_divider_vert = dv.vertical
@@ -375,44 +394,37 @@ pub fn (a $&PromptApp) handle_pointer_down_ex(px int, py int, btn int, mods int,
         }
     }
 
-    // Pane focus + text selection / hyperlink click / SGR mouse forwarding
     if a.tabs.len > 0 {
         ti := a.active_tab
         ids := a.visible_tab_pane_ids(ti)
         style := prend.pane_style_from_config(&a.cfg, ids.len > 1)
         for i in 0:ids.len {
             pi := a.find_pane_index(ids[i])
-            if pi >= 0 {
-                px0 := a.panes[pi].x
-                py0 := a.panes[pi].y
-                pw0 := a.panes[pi].w
-                ph0 := a.panes[pi].h
+            if pi >= 0 && rect_contains(px, py, a.panes[pi].x, a.panes[pi].y, a.panes[pi].w, a.panes[pi].h) {
                 pid := a.panes[pi].id
-                if px >= px0 && px < px0 + pw0 && py >= py0 && py < py0 + ph0 {
-                    $changed := false
-                    if a.tabs[ti].active_pane_id != pid {
-                        a.tabs[ti].active_pane_id = pid
-                        a.sync_focus_flags()
-                        a.needs_full_redraw = true
-                        changed = true
-                    }
-                    $clicked_uri := ""
-                    streak := a.click_streak
-                    if a.panes[pi].handle_mouse_down(px, py, btn, mods, streak, cell_w, cell_h, &style, $&clicked_uri) {
-                        changed = true
-                    }
-                    if clicked_uri.len > 0 {
-                        _ := plat.host_clipboard_set(&clicked_uri)
-                        a.show_toast("Hyperlink Copied (OSC 8)", clicked_uri)
-                        a.needs_full_redraw = true
-                        changed = true
-                    }
-                    if streak >= 2 && a.cfg.copy_on_select && a.panes[pi].term.grid.sel_active {
-                        sel_txt := a.panes[pi].selected_text()
-                        if sel_txt.len > 0 { _ := plat.host_clipboard_set(&sel_txt) }
-                    }
-                    << changed
+                $changed := false
+                if a.tabs[ti].active_pane_id != pid {
+                    a.tabs[ti].active_pane_id = pid
+                    a.sync_focus_flags()
+                    a.needs_full_redraw = true
+                    changed = true
                 }
+                $clicked_uri := ""
+                streak := a.click_streak
+                if a.panes[pi].handle_mouse_down(px, py, btn, mods, streak, cell_w, cell_h, &style, $&clicked_uri) {
+                    changed = true
+                }
+                if clicked_uri.len > 0 {
+                    _ := plat.host_clipboard_set(&clicked_uri)
+                    a.show_toast("Link Copied", clicked_uri)
+                    a.needs_full_redraw = true
+                    changed = true
+                }
+                if streak >= 2 && a.cfg.copy_on_select && a.panes[pi].term.grid.sel_active {
+                    sel_txt := a.panes[pi].selected_text()
+                    if sel_txt.len > 0 { _ := plat.host_clipboard_set(&sel_txt) }
+                }
+                << changed
             }
         }
     }
@@ -420,10 +432,35 @@ pub fn (a $&PromptApp) handle_pointer_down_ex(px int, py int, btn int, mods int,
 }
 
 pub fn (a $&PromptApp) handle_pointer_down(px int, py int) bool {
-    << a.handle_pointer_down_ex(px, py, 1, 0, 8, 18)
+    was_widget := a.prefs_open || a.snap_menu_open
+    res := a.handle_pointer_down_ex(px, py, 1, 0, 8, 18)
+    if was_widget && (a.prefs_open || a.snap_menu_open) {
+        _ := a.handle_pointer_up(px, py, 1, 0, 8, 18)
+    }
+    << res
 }
 
 pub fn (a $&PromptApp) handle_pointer_move(px int, py int, btns int, mods int, cell_w int, cell_h int) bool {
+    old_hx := a.hover_x
+    old_hy := a.hover_y
+    a.hover_x = px
+    a.hover_y = py
+    a.hover_mods = mods
+    if a.prefs_open {
+        << handle_prefs_pointer_move(a, px, py, btns, mods)
+    }
+    if a.snap_menu_open {
+        << handle_snap_pointer_move(a, px, py, btns, mods)
+    }
+    $hov_dirty := false
+    top_band := a.chrome_top_height() + 36
+    bot_band := a.height - a.chrome_bottom_height() - 4
+    if a.prefs_open || a.palette_open || a.ctx_menu_open || a.paste_dlg_open || a.snap_menu_open || a.search_open || a.is_toolbelt_visible() || py < top_band || old_hy < top_band || py >= bot_band || old_hy >= bot_band {
+        if px != old_hx || py != old_hy {
+            a.needs_full_redraw = true
+            hov_dirty = true
+        }
+    }
     if a.drag_divider_idx >= 0 && (btns & 1) != 0 && a.tabs.len > 0 {
         ti := a.active_tab
         nidx := a.drag_divider_node
@@ -438,20 +475,20 @@ pub fn (a $&PromptApp) handle_pointer_move(px int, py int, btns int, mods int, c
                 << true
             }
         }
-        << false
+        << hov_dirty
     }
-    if (btns & 1) == 0 && a.drag_divider_idx >= 0 {
-        a.drag_divider_idx = -1
-    }
+    if (btns & 1) == 0 && a.drag_divider_idx >= 0 { a.drag_divider_idx = -1 }
     pi := a.active_pane_index()
-    if pi < 0 || a.tabs.len == 0 { << false }
-    ti := a.active_tab
-    ids := a.visible_tab_pane_ids(ti)
+    if pi < 0 || a.tabs.len == 0 { << hov_dirty }
+    ids := a.visible_tab_pane_ids(a.active_tab)
     style := prend.pane_style_from_config(&a.cfg, ids.len > 1)
-    << a.panes[pi].handle_mouse_move(px, py, btns, mods, cell_w, cell_h, &style)
+    if a.panes[pi].handle_mouse_move(px, py, btns, mods, cell_w, cell_h, &style) { << true }
+    << hov_dirty
 }
 
 pub fn (a $&PromptApp) handle_pointer_up(px int, py int, btn int, mods int, cell_w int, cell_h int) bool {
+    if a.prefs_open { << handle_prefs_pointer_up(a, px, py, btn, mods) }
+    if a.snap_menu_open { << handle_snap_pointer_up(a, px, py, btn, mods) }
     if a.drag_divider_idx >= 0 {
         a.drag_divider_idx = -1
         a.needs_full_redraw = true
@@ -459,8 +496,7 @@ pub fn (a $&PromptApp) handle_pointer_up(px int, py int, btn int, mods int, cell
     }
     pi := a.active_pane_index()
     if pi < 0 || a.tabs.len == 0 { << false }
-    ti := a.active_tab
-    ids := a.visible_tab_pane_ids(ti)
+    ids := a.visible_tab_pane_ids(a.active_tab)
     style := prend.pane_style_from_config(&a.cfg, ids.len > 1)
     copied := a.panes[pi].handle_mouse_up(px, py, btn, mods, cell_w, cell_h, &style, a.cfg.copy_on_select)
     if copied.len > 0 {

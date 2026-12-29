@@ -156,7 +156,7 @@ pub fn (p $&PtySession) pump_os() bool {
         }
     }
     $eof := false
-    rx_fd := pcore.sel_i(p.backend == PTY_BACKEND_XUOS_CHAN, p.os_fd, p.os_fd)
+    rx_fd := p.os_fd
     chunk := native_pty_read(rx_fd, 65536, $&eof)
     if chunk.len > 0 {
         p.slave_to_master = p.slave_to_master + chunk

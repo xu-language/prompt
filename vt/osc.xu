@@ -33,19 +33,27 @@ pub struct OscState {
     pub clipboard_pending string
     pub clipboard_dirty bool
     pub clipboard_read_blocked int
+    pub clipboard_query_pending bool
+    pub clipboard_query_sel string
     pub marks []CommandMark
     pub active_mark_idx int
     pub clock_ms i64
     pub notifications []OscNotification
     pub user_var_keys []string
     pub user_var_vals []string
+    pub theme_fg int
+    pub theme_bg int
+    pub theme_cursor int
+    pub theme_ansi [16]int
     pub dynamic_fg int
     pub dynamic_bg int
     pub dynamic_cursor int
+    pub dynamic_ansi [16]int
     pub requested_profile string
 }
 
 pub fn osc_state_new(initial_cwd string, osc52_mode string) OscState {
+    def_th := pcore.theme_obsidian_dark()
     << OscState{
         window_title: "Prompt",
         icon_title: "Prompt",
@@ -57,17 +65,40 @@ pub fn osc_state_new(initial_cwd string, osc52_mode string) OscState {
         clipboard_pending: "",
         clipboard_dirty: false,
         clipboard_read_blocked: 0,
+        clipboard_query_pending: false,
+        clipboard_query_sel: "c",
         marks: []CommandMark{},
         active_mark_idx: -1,
         clock_ms: i64(0),
         notifications: []OscNotification{},
         user_var_keys: []string{},
         user_var_vals: []string{},
+        theme_fg: def_th.fg_rgb,
+        theme_bg: def_th.canvas_bg,
+        theme_cursor: def_th.cursor_rgb,
+        theme_ansi: def_th.ansi16,
         dynamic_fg: -1,
         dynamic_bg: -1,
         dynamic_cursor: -1,
+        dynamic_ansi: pcore.empty_custom_ansi(),
         requested_profile: ""
     }
+}
+
+pub fn (o $&OscState) sync_theme_colors(th &pcore.TermTheme) {
+    o.theme_fg = th.fg_rgb
+    o.theme_bg = th.canvas_bg
+    o.theme_cursor = th.cursor_rgb
+    for i in 0:16 {
+        o.theme_ansi[i] = th.ansi16[i]
+    }
+}
+
+pub fn osc_encode_osc52_reply(sel &string, text &string) string {
+    s := pcore.sel_s(sel.len > 0, *sel + "", "c")
+    b64 := base64.encode_to_string(*text + "")
+    e := pcore.esc()
+    << e + "]52;" + s + ";" + b64 + e + "\\"
 }
 
 fn osc_sanitize_text(raw &string, max_len int) string {
@@ -145,7 +176,7 @@ fn osc_parse_color_spec(raw &string, out_rgb $&int) bool {
     << false
 }
 
-fn osc_format_rgb16_reply(code int, rgb int) string {
+fn osc_format_rgb16_spec(rgb int) string {
     hex := "0123456789abcdef"
     r := (rgb >> 16) & 255
     g := (rgb >> 8) & 255
@@ -159,8 +190,12 @@ fn osc_format_rgb16_reply(code int, rgb int) string {
     $bs := ""
     bs.push_byte(hex[(b >> 4) & 15] & 255)
     bs.push_byte(hex[b & 15] & 255)
+    << "rgb:" + rs + rs + "/" + gs + gs + "/" + bs + bs
+}
+
+fn osc_format_rgb16_reply(code int, rgb int) string {
     e := pcore.esc()
-    << e + "]" + str(code) + ";rgb:" + rs + rs + "/" + gs + gs + "/" + bs + bs + e + "\\"
+    << e + "]" + str(code) + ";" + osc_format_rgb16_spec(rgb) + e + "\\"
 }
 
 pub fn (o $&OscState) intern_hyperlink(params &string, uri &string) int {
@@ -258,6 +293,43 @@ pub fn (o $&OscState) dispatch(
         if it.len > 0 { o.icon_title = it }
         <<
     }
+    if code == 4 {
+        parts := strings.split(&rest, ";")
+        $pi := 0
+        while pi + 1 < parts.len {
+            idx_s := parts[pi]
+            sp_i := pi + 1
+            spec := strings.trim_space(&parts[sp_i])
+            idx := pcore.parse_int_def(&idx_s, -1)
+            if idx >= 0 && idx < 16 {
+                if spec == "?" {
+                    col := pcore.sel_i(o.dynamic_ansi[idx] >= 0, o.dynamic_ansi[idx], o.theme_ansi[idx])
+                    e := pcore.esc()
+                    *out_reply = *out_reply + e + "]4;" + str(idx) + ";" + osc_format_rgb16_spec(col) + e + "\\"
+                } else {
+                    $rgb := 0
+                    if osc_parse_color_spec(&spec, $&rgb) {
+                        o.dynamic_ansi[idx] = rgb
+                    }
+                }
+            }
+            pi += 2
+        }
+        <<
+    }
+    if code == 104 {
+        trimmed_r := strings.trim_space(&rest)
+        if trimmed_r.len == 0 {
+            for ai in 0:16 { o.dynamic_ansi[ai] = -1 }
+        } else {
+            parts := strings.split(&trimmed_r, ";")
+            for pi in 0:parts.len {
+                idx := pcore.parse_int_def(&parts[pi], -1)
+                if idx >= 0 && idx < 16 { o.dynamic_ansi[idx] = -1 }
+            }
+        }
+        <<
+    }
     if code == 7 {
         cwd := osc_parse_file_uri_cwd(&rest)
         if cwd.len > 0 { o.cwd = cwd }
@@ -277,9 +349,9 @@ pub fn (o $&OscState) dispatch(
     if code == 10 || code == 11 || code == 12 {
         spec := strings.trim_space(&rest)
         if spec == "?" {
-            def_c := pcore.sel_i(code == 11, pcore.sel_i(o.dynamic_bg >= 0, o.dynamic_bg, 0x0A090D),
-                     pcore.sel_i(code == 10, pcore.sel_i(o.dynamic_fg >= 0, o.dynamic_fg, 0xF8FAFC),
-                     pcore.sel_i(o.dynamic_cursor >= 0, o.dynamic_cursor, pcore.XU_BRAND_GLOW)))
+            def_c := pcore.sel_i(code == 11, pcore.sel_i(o.dynamic_bg >= 0, o.dynamic_bg, o.theme_bg),
+                     pcore.sel_i(code == 10, pcore.sel_i(o.dynamic_fg >= 0, o.dynamic_fg, o.theme_fg),
+                     pcore.sel_i(o.dynamic_cursor >= 0, o.dynamic_cursor, o.theme_cursor)))
             *out_reply = osc_format_rgb16_reply(code, def_c)
             <<
         }
@@ -333,13 +405,22 @@ pub fn (o $&OscState) dispatch(
     if code == 52 {
         if o.osc52_mode == "off" { << }
         s2 := pcore.index_of_byte(&rest, 59, 0)
+        $sel_raw := "c"
         $b64 := ""
-        if s2 >= 0 { b64 = (&rest)[s2 + 1 : rest.len] }
-        else { b64 = rest + "" }
+        if s2 >= 0 {
+            sel_raw = (&rest)[0:s2]
+            b64 = (&rest)[s2 + 1 : rest.len]
+        } else {
+            b64 = rest + ""
+        }
         tb := strings.trim_space(&b64)
         if tb == "?" {
             if o.osc52_mode != "read-write" {
                 o.clipboard_read_blocked += 1
+            } else {
+                clean_sel := osc_sanitize_text(&sel_raw, 8)
+                o.clipboard_query_sel = pcore.sel_s(clean_sel.len > 0, clean_sel, "c")
+                o.clipboard_query_pending = true
             }
             <<
         }
@@ -447,12 +528,23 @@ pub fn (o $&OscState) dispatch(
             if clean.len > 0 { o.cwd = clean }
         } else if pcore.starts_with(&rest, "SetProfile=") {
             prof := rest[11:rest.len]
-            clean_p := osc_sanitize_text(&prof, 64)
+            clean_p := osc_sanitize_text(&prof, 128)
             if clean_p.len > 0 && o.requested_profile.len < 1024 {
                 if o.requested_profile.len > 0 {
                     o.requested_profile = o.requested_profile + "\n" + clean_p
                 } else {
                     o.requested_profile = clean_p
+                }
+            }
+        } else if pcore.starts_with(&rest, "PromptUI=") {
+            raw_ui := rest[9:rest.len]
+            clean_u := osc_sanitize_text(&raw_ui, 128)
+            if clean_u.len > 0 && o.requested_profile.len < 1024 {
+                item := "ui:" + clean_u
+                if o.requested_profile.len > 0 {
+                    o.requested_profile = o.requested_profile + "\n" + item
+                } else {
+                    o.requested_profile = item
                 }
             }
         } else if pcore.starts_with(&rest, "SetMark") {

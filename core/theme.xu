@@ -31,7 +31,9 @@ pub fn builtin_theme_names() []string {
         "dracula",
         "nord",
         "solarized-dark",
-        "gruvbox-dark"
+        "gruvbox-dark",
+        "tokyo-night",
+        "catppuccin-mocha"
     ]
 }
 
@@ -191,6 +193,52 @@ pub fn theme_gruvbox_dark() TermTheme {
     }
 }
 
+pub fn theme_tokyo_night() TermTheme {
+    << TermTheme{
+        is_dark: true,
+        name: "tokyo-night",
+        label: "Tokyo Night",
+        canvas_bg: 0x1A1B26,
+        surface_bg: 0x16161E,
+        elevated_bg: 0x24283B,
+        border_rgb: 0x3B4261,
+        fg_rgb: 0xC0CAF5,
+        muted_rgb: 0x737AA2,
+        cursor_rgb: 0x7AA2F7,
+        selection_bg: 0x33467C,
+        accent_rgb: 0x7AA2F7,
+        ansi16: [16]int{
+            0x15161E, 0xF7768E, 0x9ECE6A, 0xE0AF68,
+            0x7AA2F7, 0xBB9AF7, 0x7DCFFF, 0xA9B1D6,
+            0x414868, 0xF7768E, 0x9ECE6A, 0xE0AF68,
+            0x7AA2F7, 0xBB9AF7, 0x7DCFFF, 0xC0CAF5
+        }
+    }
+}
+
+pub fn theme_catppuccin_mocha() TermTheme {
+    << TermTheme{
+        is_dark: true,
+        name: "catppuccin-mocha",
+        label: "Catppuccin Mocha",
+        canvas_bg: 0x1E1E2E,
+        surface_bg: 0x181825,
+        elevated_bg: 0x313244,
+        border_rgb: 0x45475A,
+        fg_rgb: 0xCDD6F4,
+        muted_rgb: 0x9399B2,
+        cursor_rgb: 0xF5E0DC,
+        selection_bg: 0x45475A,
+        accent_rgb: 0xCBA6F7,
+        ansi16: [16]int{
+            0x45475A, 0xF38BA8, 0xA6E3A1, 0xF9E2AF,
+            0x89B4FA, 0xF5C2E7, 0x94E2D5, 0xBAC2DE,
+            0x585B70, 0xF38BA8, 0xA6E3A1, 0xF9E2AF,
+            0x89B4FA, 0xF5C2E7, 0x94E2D5, 0xA6ADC8
+        }
+    }
+}
+
 pub fn theme_by_name(name &string) TermTheme {
     low := to_lower_ascii(name)
     if low == "light" || low == "paper-light" || low == "paper" {
@@ -207,6 +255,12 @@ pub fn theme_by_name(name &string) TermTheme {
     }
     if low == "gruvbox-dark" || low == "gruvbox" {
         << theme_gruvbox_dark()
+    }
+    if low == "tokyo-night" || low == "tokyonight" {
+        << theme_tokyo_night()
+    }
+    if low == "catppuccin-mocha" || low == "catppuccin" || low == "mocha" {
+        << theme_catppuccin_mocha()
     }
     << theme_obsidian_dark()
 }

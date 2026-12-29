@@ -1,12 +1,12 @@
 # Prompt (令台) Appearance, Layout & Keybinding Configuration
 
-# Color Scheme: obsidian-dark | paper-light | dracula | nord | solarized-dark | gruvbox-dark
+# Color Scheme: obsidian-dark | paper-light | dracula | nord | solarized-dark | gruvbox-dark | tokyo-night | catppuccin-mocha
 theme = "obsidian-dark"
 
 # Typography & Cell Geometry
 font_family = "JetBrains Mono"
 font_size = 14
-line_height_pct = 115
+line_height_pct = 120
 cell_width_pct = 100
 bold_is_bright = true
 
@@ -19,11 +19,14 @@ show_statusbar = true
 show_semantic_gutter = true
 # scrollbar_mode: auto | always | never
 scrollbar_mode = "auto"
+always_on_top = false
+magnetic_snap = true
+window_snap = "none"
 
 # Pane Spacing, Padding & Focus Highlight
-window_padding_x = 8
-window_padding_y = 6
-pane_gap = 4
+window_padding_x = 12
+window_padding_y = 10
+pane_gap = 1
 pane_dim_inactive_pct = 18
 background_opacity_pct = 100
 
@@ -33,20 +36,21 @@ cursor_shape = "block"
 cursor_blink = true
 copy_on_select = true
 visual_bell = true
+option_as_meta = true
+auto_close_session = true
+confirm_multiline_paste = true
+show_timestamps = false
 scrollback_lines = 10000
 osc52_clipboard = "write-only"
 bracketed_paste_sanitize = true
 
 # Default Shell ("xush" built-in engine, "system" native OS shell via PTY, or explicit binary path) & Locale
 shell = "xush"
+show_welcome = true
+zle_syntax_highlight = true
+zle_autosuggest = true
+history_limit = 1000
 locale = "zh-CN"
-
-# Optional Custom Hex Color Overrides (leave empty to use theme preset)
-# custom_bg = "#0A090D"
-# custom_fg = "#F8FAFC"
-# custom_cursor = "#FF385C"
-# custom_selection = "#312B4A"
-# custom_accent = "#E11D48"
 
 # Named Profiles (switch via Cmd+, drawer, Cmd+Shift+P palette, or `ui profile <name>`)
 [profile.coding]
@@ -57,6 +61,7 @@ line_height_pct = 118
 window_padding_x = 12
 window_padding_y = 8
 cursor_shape = "bar"
+pane_dim_inactive_pct = 18
 
 [profile.presentation]
 theme = "paper-light"
@@ -65,6 +70,7 @@ font_size = 20
 line_height_pct = 125
 window_padding_x = 20
 window_padding_y = 16
+cursor_shape = "block"
 pane_dim_inactive_pct = 0
 
 [profile.ops]
@@ -74,4 +80,5 @@ font_size = 13
 line_height_pct = 105
 window_padding_x = 6
 window_padding_y = 4
+cursor_shape = "block"
 pane_dim_inactive_pct = 28

@@ -10,6 +10,21 @@ pub struct ShellDirItem {
     pub size int
 }
 
+pub struct ShellLsEntry {
+    pub name string
+    pub is_dir bool
+    pub is_symlink bool
+    pub target_is_dir bool
+    pub is_exec bool
+    pub mode int
+    pub nlink int
+    pub uid int
+    pub gid int
+    pub size int
+    pub mtime_ns int
+    pub link_target string
+}
+
 pub fn shell_fs_is_dir(path &string) bool {
     << *path == "/" || *path == "/tmp" || *path == "/proc" || *path == "/bin"
 }
@@ -48,6 +63,113 @@ pub fn shell_fs_list_dir(path &string) []ShellDirItem {
         ]
     }
     << []ShellDirItem{}
+}
+
+pub fn shell_fs_lstat_entry(full_path &string, disp_name &string, ok $&bool) ShellLsEntry {
+    is_d := shell_fs_is_dir(full_path)
+    if is_d {
+        *ok = true
+        << ShellLsEntry{
+            name: *disp_name + "",
+            is_dir: true,
+            is_symlink: false,
+            target_is_dir: false,
+            is_exec: false,
+            mode: 16877,
+            nlink: 2,
+            uid: 0,
+            gid: 0,
+            size: 0,
+            mtime_ns: 0,
+            link_target: ""
+        }
+    }
+    sz := shell_fs_size(full_path)
+    if sz < 0 {
+        *ok = false
+        << ShellLsEntry{
+            name: *disp_name + "",
+            is_dir: false,
+            is_symlink: false,
+            target_is_dir: false,
+            is_exec: false,
+            mode: 0,
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            size: 0,
+            mtime_ns: 0,
+            link_target: ""
+        }
+    }
+    *ok = true
+    << ShellLsEntry{
+        name: *disp_name + "",
+        is_dir: false,
+        is_symlink: false,
+        target_is_dir: false,
+        is_exec: false,
+        mode: 33188,
+        nlink: 1,
+        uid: 0,
+        gid: 0,
+        size: sz,
+        mtime_ns: 0,
+        link_target: ""
+    }
+}
+
+pub fn shell_fs_list_dir_ls(path &string, include_dots bool) []ShellLsEntry {
+    $out := []ShellLsEntry{}
+    if include_dots {
+        out.push(ShellLsEntry{name: ".", is_dir: true, is_symlink: false, target_is_dir: false, is_exec: false, mode: 16877, nlink: 2, uid: 0, gid: 0, size: 0, mtime_ns: 0, link_target: ""})
+        out.push(ShellLsEntry{name: "..", is_dir: true, is_symlink: false, target_is_dir: false, is_exec: false, mode: 16877, nlink: 2, uid: 0, gid: 0, size: 0, mtime_ns: 0, link_target: ""})
+    }
+    items := shell_fs_list_dir(path)
+    for i in 0:items.len {
+        is_d := items[i].is_dir
+        $m := 33188
+        $nlk := 1
+        if is_d {
+            m = 16877
+            nlk = 2
+        }
+        out.push(ShellLsEntry{
+            name: items[i].name + "",
+            is_dir: is_d,
+            is_symlink: false,
+            target_is_dir: false,
+            is_exec: items[i].is_exec,
+            mode: m,
+            nlink: nlk,
+            uid: 0,
+            gid: 0,
+            size: items[i].size,
+            mtime_ns: 0,
+            link_target: ""
+        })
+    }
+    << out
+}
+
+pub fn shell_fs_uid_name(uid int) string {
+    if uid == 0 { << "root" }
+    if uid == 1000 { << "xuos" }
+    << str(uid)
+}
+
+pub fn shell_fs_gid_name(gid int) string {
+    if gid == 0 { << "root" }
+    if gid == 1000 { << "xuos" }
+    << str(gid)
+}
+
+pub fn shell_fs_format_mtimes(mtimes &[]int) []string {
+    $out := []string{}
+    for _ in 0:mtimes.len {
+        out.push("Jan  1 00:00")
+    }
+    << out
 }
 
 pub fn shell_fs_write(path &string, data &string, append_mode bool) bool {

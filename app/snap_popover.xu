@@ -1,0 +1,252 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+prend #prompt/render
+#time
+#ui
+#ui/draw
+#ui/widgets
+
+pub const SNAP_W = 264
+pub const SNAP_H = 240
+
+pub struct SnapWidgetHost {
+    pub built bool
+    pub locale int
+    pub theme_sig string
+    pub screen widgets.Screen
+    pub cache prend.WidgetRasterCache
+    pub btn_tiles []int
+    pub sw_pin int
+    pub sw_mag int
+}
+
+pub fn snap_widget_host_empty() SnapWidgetHost {
+    << SnapWidgetHost{
+        built: false, locale: -1, theme_sig: "",
+        screen: make_hostless_screen(16.0, 16.0),
+        cache: prend.widget_raster_cache_new(),
+        btn_tiles: []int{}, sw_pin: 0, sw_mag: 0
+    }
+}
+
+pub fn snap_popover_bounds(win_w int, out_x $&int, out_y $&int, out_w $&int, out_h $&int) {
+    anchor_x := titlebar_button_x(win_w, 1) - 116
+    *out_w = SNAP_W
+    *out_h = SNAP_H
+    *out_x = pcore.clamp_i(anchor_x, 8, pcore.max_i(8, win_w - SNAP_W - 8))
+    *out_y = pcore.TITLEBAR_H + 6
+}
+
+fn snap_grid_mode(idx int, cur_snap int) int {
+    if idx == 0 { << pcore.SNAP_TOP }
+    if idx == 1 { << pcore.SNAP_BOTTOM }
+    if idx == 2 { << pcore.SNAP_LEFT }
+    if idx == 3 { << pcore.SNAP_RIGHT }
+    if idx == 4 { << pcore.sel_i(cur_snap != pcore.SNAP_NONE, pcore.SNAP_NONE, pcore.SNAP_CENTER) }
+    << pcore.SNAP_MAXIMIZE
+}
+
+fn snap_ensure_built(app $&PromptApp) {
+    tsig := widget_theme_sig(&app.theme)
+    if !app.snap_ui.built || app.snap_ui.locale != app.locale || app.snap_ui.theme_sig != tsig {
+        $s := make_hostless_screen(f64(SNAP_W), f64(SNAP_H))
+        st := prend.theme_to_widget_styles(&app.theme)
+        s.set_styles(&st) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+        th := &app.theme
+        loc := app.locale
+
+        root := w_card($&s)
+        prend.patch_modal_card($&s, root, th, 10.0)
+        w_place($&s, root, 0, 0.0, 0.0, f64(SNAP_W), f64(SNAP_H))
+
+        hdr_card := w_card($&s)
+        prend.patch_header_bar_card($&s, hdr_card, th)
+        w_place($&s, hdr_card, 0, 1.0, 1.0, f64(SNAP_W - 2), 34.0)
+
+        ic := w_icon($&s, draw.ICON_GRID, 14.0)
+        s.set_icon_color(ic, prend.rgb_to_draw(th.accent_rgb)) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+        w_place($&s, ic, 0, 12.0, 11.0, 14.0, 14.0)
+        _ := w_label($&s, 0, pi18n.tr(loc, "lbl_win_snap"), 12.0, false, 600, th.fg_rgb, 0.0, 32.0, 6.0, 218.0, 24.0)
+
+        dv1 := w_divider($&s)
+        prend.patch_hairline_divider($&s, dv1, th)
+        w_place($&s, dv1, 0, 1.0, 35.0, f64(SNAP_W - 2), 2.0)
+
+        labels := [
+            pi18n.tr3(loc, "顶部下拉", "上部吸着", "Top Visor"),
+            pi18n.tr3(loc, "底部吸附", "下部吸着", "Bottom Dock"),
+            pi18n.tr3(loc, "左侧半屏", "左半分", "Left Half"),
+            pi18n.tr3(loc, "右侧半屏", "右半分", "Right Half"),
+            pi18n.tr3(loc, "还原/居中", "復元/中央", "Restore/Ctr"),
+            pi18n.tr3(loc, "铺满桌面", "全体吸着", "Maximize")
+        ]
+        icons := [draw.ICON_ARROW_UP, draw.ICON_ARROW_DOWN, draw.ICON_ARROW_LEFT, draw.ICON_ARROW_RIGHT, draw.ICON_GRID, draw.ICON_SORT]
+        bw := f64(SNAP_W - 30) * 0.5
+        $t_ids := []int{}
+        for i in 0:6 {
+            col := i % 2
+            row := i / 2
+            bid := w_vbtn($&s, icons[i], labels[i])
+            w_place($&s, bid, 0, 11.0 + f64(col) * (bw + 8.0), 46.0 + f64(row) * 36.0, bw, 30.0)
+            t_ids.push(bid)
+        }
+
+        dv2 := w_divider($&s)
+        prend.patch_hairline_divider($&s, dv2, th)
+        w_place($&s, dv2, 0, 12.0, 158.0, f64(SNAP_W - 24), 2.0)
+
+        sw_pin := w_switch($&s, pi18n.tr3(loc, "窗口置顶 (Always on Top)", "最前面に固定", "Always on Top"), app.cfg.always_on_top)
+        w_place($&s, sw_pin, 0, 14.0, 168.0, f64(SNAP_W - 28), 28.0)
+        sw_mag := w_switch($&s, pi18n.tr3(loc, "边缘磁吸对齐 (20px)", "画面端マグネット (20px)", "Magnetic Snap (20px)"), app.cfg.magnetic_snap)
+        w_place($&s, sw_mag, 0, 14.0, 202.0, f64(SNAP_W - 28), 28.0)
+
+        $h := snap_widget_host_empty()
+        h.built = true
+        h.locale = app.locale
+        h.theme_sig = tsig
+        h.screen = s
+        h.btn_tiles = t_ids
+        h.sw_pin = sw_pin
+        h.sw_mag = sw_mag
+        h.cache.invalidate()
+        app.snap_ui = h
+    }
+    snap_sync_values(app)
+}
+
+fn snap_sync_values(app $&PromptApp) {
+    if !app.snap_ui.built { << }
+    cur := app.cfg.window_snap
+    loc := app.locale
+    s := $&app.snap_ui.screen
+    for i in 0:app.snap_ui.btn_tiles.len {
+        mode := snap_grid_mode(i, cur)
+        is_act := i != 4 && cur == mode
+        w_set_sel_btn(s, app.snap_ui.btn_tiles[i], is_act)
+    }
+    if app.snap_ui.btn_tiles.len > 4 {
+        lbl4 := pcore.sel_s(cur != pcore.SNAP_NONE, pi18n.tr3(loc, "还原浮动", "復元", "Restore"), pi18n.tr3(loc, "居中显示", "中央配置", "Center"))
+        w_set_text(s, app.snap_ui.btn_tiles[4], lbl4)
+    }
+    w_set_toggle(s, app.snap_ui.sw_pin, app.cfg.always_on_top)
+    w_set_toggle(s, app.snap_ui.sw_mag, app.cfg.magnetic_snap)
+}
+
+pub fn render_snap_popover(raster $&plat.SwRaster, fonts $&prend.FontContext, app $&PromptApp) {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    snap_popover_bounds(app.width, $&px, $&py, $&pw, $&ph)
+    snap_ensure_built(app)
+    raster.draw_soft_shadow(px, py, pw, ph, 10)
+    s := $&app.snap_ui.screen
+    c := $&app.snap_ui.cache
+    prend.render_widget_screen(s, c, raster, fonts, px, py, 255)
+}
+
+fn snap_handle_action(app $&PromptApp, act &widgets.Action) {
+    id := act.id
+    kind := act.kind
+    for i in 0:app.snap_ui.btn_tiles.len {
+        if id == app.snap_ui.btn_tiles[i] && kind == widgets.ACTION_ACTIVATE {
+            mode := snap_grid_mode(i, app.cfg.window_snap)
+            app.snap_menu_open = false
+            app.request_window_snap(mode)
+            <<
+        }
+    }
+    if id == app.snap_ui.sw_pin && kind == widgets.ACTION_CHANGE {
+        app.set_always_on_top(act.value > 0.5)
+        <<
+    }
+    if id == app.snap_ui.sw_mag && kind == widgets.ACTION_CHANGE {
+        app.cfg.magnetic_snap = act.value > 0.5
+        app.mark_config_changed()
+    }
+}
+
+fn snap_dispatch_event(app $&PromptApp, kind int, lx int, ly int, button int, buttons int, mods int) bool {
+    ev := make_widget_input_event(kind, lx, ly, 0.0, 0.0, button, buttons, mods)
+    actions := w_dispatch($&app.snap_ui.screen, &ev)
+    for i in 0:actions.len {
+        snap_handle_action(app, &actions[i])
+    }
+    if actions.len > 0 || app.snap_ui.screen.is_dirty() {
+        app.needs_full_redraw = true
+        << true
+    }
+    << false
+}
+
+pub fn handle_snap_pointer_down(app $&PromptApp, mx int, my int, btn int, mods int) bool {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    snap_popover_bounds(app.width, $&px, $&py, $&pw, $&ph)
+    snap_ensure_built(app)
+    if !rect_contains(mx, my, px, py, pw, ph) {
+        app.snap_menu_open = false
+        app.needs_full_redraw = true
+        << true
+    }
+    wbtn := pcore.sel_i(btn == 2, ui.BUTTON_RIGHT, ui.BUTTON_LEFT)
+    _ := snap_dispatch_event(app, ui.EV_POINTER_DOWN, mx - px, my - py, wbtn, 1, mods)
+    app.needs_full_redraw = true
+    << true
+}
+
+pub fn handle_snap_pointer_move(app $&PromptApp, mx int, my int, btns int, mods int) bool {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    snap_popover_bounds(app.width, $&px, $&py, $&pw, $&ph)
+    snap_ensure_built(app)
+    << snap_dispatch_event(app, ui.EV_POINTER_MOVE, mx - px, my - py, 0, btns, mods)
+}
+
+pub fn handle_snap_pointer_up(app $&PromptApp, mx int, my int, btn int, mods int) bool {
+    if !app.snap_ui.built { << true }
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    snap_popover_bounds(app.width, $&px, $&py, $&pw, $&ph)
+    wbtn := pcore.sel_i(btn == 2, ui.BUTTON_RIGHT, ui.BUTTON_LEFT)
+    _ := snap_dispatch_event(app, ui.EV_POINTER_UP, mx - px, my - py, wbtn, 0, mods)
+    app.needs_full_redraw = true
+    << true
+}
+
+pub fn snap_widget_tick(app $&PromptApp) bool {
+    if !app.snap_ui.built { << false }
+    w_advance($&app.snap_ui.screen, time.instant())
+    actions := app.snap_ui.screen.take_actions()
+    for i in 0:actions.len {
+        snap_handle_action(app, &actions[i])
+    }
+    if actions.len > 0 || app.snap_ui.screen.is_dirty() {
+        app.needs_full_redraw = true
+        << true
+    }
+    << false
+}
+
+pub fn handle_snap_popover_click(app $&PromptApp, mx int, my int) bool {
+    _ := handle_snap_pointer_down(app, mx, my, 1, 0)
+    if app.snap_menu_open {
+        _ := handle_snap_pointer_up(app, mx, my, 1, 0)
+    }
+    << true
+}

@@ -123,31 +123,75 @@ fn eval_ui_builtin(words &[]string, nl &string) StageExecOut {
     esc := pcore.esc()
     bel := pcore.bel()
     if words.len < 2 || words[1] == "help" {
+        tnames := pcore.builtin_theme_names()
+        $tlist := ""
+        for ti in 0:tnames.len {
+            if ti > 0 { tlist = tlist + "|" }
+            tlist = tlist + tnames[ti]
+        }
         $o := esc + "[1mPrompt Live UI Customizer (`ui` / `Cmd+,` / `Cmd+Shift+P`):" + esc + "[0m" + *nl
-        o = o + "  ui theme <obsidian-dark|paper-light|dracula|nord|solarized-dark|gruvbox-dark>" + *nl
-        o = o + "  ui profile <default|coding|presentation|ops>" + *nl
-        o = o + "  ui chrome <full|compact|zen>     |  ui tabbar <top|bottom|auto|hidden>" + *nl
-        o = o + "  ui font <10..36>                 |  ui lineheight <90..180>" + *nl
-        o = o + "  ui pad <0..48>                   |  ui dim <0..60>" + *nl
-        o = o + "  ui cursor <block|bar|underline>  |  ui gutter <on|off> | ui statusbar <on|off>" + *nl
-        o = o + "  ui bg <#RRGGBB|reset>            |  ui fg <#RRGGBB|reset> | ui accent <#RRGGBB|reset>" + *nl
-        o = o + "  ui reset                         Reset dynamic & custom overrides" + *nl
+        o = o + "  ui theme <" + tlist + ">" + *nl
+        o = o + "  ui profile <name>                  |  ui locale <zh-CN|en-US|ja-JP>" + *nl
+        o = o + "  ui chrome <full|compact|zen>       |  ui tabbar <top|bottom|auto|hidden>" + *nl
+        o = o + "  ui font <10..36>                   |  ui font-family <name|/path.ttf|reset>" + *nl
+        o = o + "  ui lineheight <90..180>            |  ui cellwidth <85..130> | ui opacity <10..100>" + *nl
+        o = o + "  ui pad <0..48> | ui gap <0..12>    |  ui dim <0..60> | ui scrollbar <auto|always|never>" + *nl
+        o = o + "  ui cursor <block|bar|underline>    |  ui gutter <on|off> | ui statusbar <on|off>" + *nl
+        o = o + "  ui blink|bell|copy-select|bold-bright|highlight|autosuggest|paste-sanitize <on|off>" + *nl
+        o = o + "  ui option-meta|auto-close|confirm-paste|timestamps|welcome <on|off>" + *nl
+        o = o + "  ui scrollback <128..100000>        |  ui osc52 <off|write-only|read-write>" + *nl
+        o = o + "  ui shell <xush|system|/path>       |  ui title <name|reset>" + *nl
+        o = o + "  ui pin [on|off|toggle]             |  ui magnetic-snap <on|off>" + *nl
+        o = o + "  ui snap <top|bottom|left|right|tl|tr|bl|br|center|maximize|restore>" + *nl
+        o = o + "  ui toolbelt|readonly <on|off>      |  ui equalize | ui export" + *nl
+        o = o + "  ui bg|fg|cursor-color|selection|accent <#RRGGBB|reset>" + *nl
+        o = o + "  ui ansi <0..15> <#RRGGBB|reset>    |  ui save | ui reset" + *nl
         << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
     }
     sub := pcore.to_lower_ascii(&words[1])
     if sub == "reset" {
-        seq := esc + "]110" + bel + esc + "]111" + bel + esc + "]112" + bel + esc + "]1337;SetProfile=kv:reset=1" + bel
+        seq := esc + "]110" + bel + esc + "]111" + bel + esc + "]112" + bel + esc + "]104" + bel + esc + "]1337;SetProfile=kv:reset=1" + bel
         << StageExecOut{stdout_s: seq + "Reset dynamic & custom UI overrides" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if sub == "save" {
+        seq := esc + "]1337;SetProfile=kv:save=1" + bel
+        << StageExecOut{stdout_s: seq + "Saving configuration to config.xun" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if sub == "equalize" {
+        seq := esc + "]1337;SetProfile=kv:equalize=1" + bel
+        << StageExecOut{stdout_s: seq + "Equalizing split pane ratios" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if sub == "export" {
+        seq := esc + "]1337;SetProfile=kv:export=1" + bel
+        << StageExecOut{stdout_s: seq + "Exporting active pane transcript" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if sub == "pin" && words.len == 2 {
+        seq := esc + "]1337;SetProfile=kv:pin=toggle" + bel
+        << StageExecOut{stdout_s: seq + "Toggled always-on-top pin" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if sub == "visor" && words.len == 2 {
+        seq := esc + "]1337;SetProfile=kv:snap=top" + bel
+        << StageExecOut{stdout_s: seq + "Toggled top visor snap" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
     }
     if (sub == "theme" || sub == "profile") && words.len >= 3 {
         val := pcore.to_lower_ascii(&words[2])
         tag := pcore.sel_s(sub == "theme", "theme:" + val, val + "")
         << StageExecOut{stdout_s: esc + "]1337;SetProfile=" + tag + bel + "Applied " + sub + " -> " + val + *nl, stderr_s: "", exit_code: 0, should_exit: false}
     }
-    if (sub == "chrome" || sub == "tabbar" || sub == "font" || sub == "lineheight" || sub == "pad" || sub == "gap" || sub == "dim" || sub == "gutter" || sub == "statusbar" || sub == "accent") && words.len >= 3 {
+    if pcore.is_ui_kv_subcommand(&sub) && words.len >= 3 {
         val := words[2]
         seq := esc + "]1337;SetProfile=kv:" + sub + "=" + val + bel
         << StageExecOut{stdout_s: seq + "Applied ui " + sub + " -> " + val + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if (sub == "font-family" || sub == "title" || sub == "xush-prompt" || sub == "prompt") && words.len >= 3 {
+        $acc := ""
+        for i in 2:words.len {
+            if i > 2 { acc.push_byte(32) }
+            acc = acc + words[i]
+        }
+        kv_k := pcore.sel_s(sub == "title", "tab_title", pcore.sel_s(sub == "font-family", "font_family", "xush_prompt"))
+        seq := esc + "]1337;SetProfile=kv:" + kv_k + "=" + acc + bel
+        << StageExecOut{stdout_s: seq + "Applied ui " + sub + " -> " + acc + *nl, stderr_s: "", exit_code: 0, should_exit: false}
     }
     if sub == "cursor" && words.len >= 3 {
         cv := pcore.to_lower_ascii(&words[2])
@@ -157,14 +201,27 @@ fn eval_ui_builtin(words &[]string, nl &string) StageExecOut {
         seq := esc + "[" + ps + " q" + esc + "]1337;SetProfile=kv:cursor=" + cv + bel
         << StageExecOut{stdout_s: seq + "Cursor -> " + cv + *nl, stderr_s: "", exit_code: 0, should_exit: false}
     }
-    if (sub == "bg" || sub == "fg") && words.len >= 3 {
+    if (sub == "bg" || sub == "fg" || sub == "cursor-color" || sub == "selection") && words.len >= 3 {
         cv := words[2]
-        if pcore.to_lower_ascii(&cv) == "reset" {
-            rst := pcore.sel_s(sub == "bg", esc + "]111" + bel, esc + "]110" + bel)
-            << StageExecOut{stdout_s: rst + "Reset dynamic " + sub + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+        is_rst := pcore.to_lower_ascii(&cv) == "reset"
+        $osc_seq := ""
+        if sub == "bg" { osc_seq = pcore.sel_s(is_rst, esc + "]111" + bel, esc + "]11;" + cv + bel) }
+        else if sub == "fg" { osc_seq = pcore.sel_s(is_rst, esc + "]110" + bel, esc + "]10;" + cv + bel) }
+        else if sub == "cursor-color" { osc_seq = pcore.sel_s(is_rst, esc + "]112" + bel, esc + "]12;" + cv + bel) }
+        kv_k := pcore.sel_s(sub == "bg", "custom_bg", pcore.sel_s(sub == "fg", "custom_fg", pcore.sel_s(sub == "cursor-color", "custom_cursor", "custom_selection")))
+        seq := osc_seq + esc + "]1337;SetProfile=kv:" + kv_k + "=" + cv + bel
+        << StageExecOut{stdout_s: seq + "Updated " + sub + " -> " + cv + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if sub == "ansi" && words.len >= 4 {
+        idx := pcore.parse_int_def(&words[2], -1)
+        if idx < 0 || idx > 15 {
+            << StageExecOut{stdout_s: "", stderr_s: "ui ansi: index must be 0..15" + *nl, exit_code: 1, should_exit: false}
         }
-        osc_n := pcore.sel_s(sub == "bg", "11", "10")
-        << StageExecOut{stdout_s: esc + "]" + osc_n + ";" + cv + bel + "Dynamic " + sub + " -> " + cv + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+        cv := words[3]
+        is_rst := pcore.to_lower_ascii(&cv) == "reset"
+        osc_seq := pcore.sel_s(is_rst, esc + "]104;" + str(idx) + bel, esc + "]4;" + str(idx) + ";" + cv + bel)
+        seq := osc_seq + esc + "]1337;SetProfile=kv:ansi_" + str(idx) + "=" + cv + bel
+        << StageExecOut{stdout_s: seq + "ANSI[" + str(idx) + "] -> " + cv + *nl, stderr_s: "", exit_code: 0, should_exit: false}
     }
     << StageExecOut{stdout_s: "", stderr_s: "ui: invalid subcommand (try `ui help`)" + *nl, exit_code: 1, should_exit: false}
 }

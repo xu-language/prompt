@@ -172,29 +172,46 @@ pub fn (g &ScreenGrid) oldest_abs_row() int {
     << g.scrollback.total_pushed - g.scrollback.count
 }
 
+fn (g &ScreenGrid) active_rows() &[]TermRow {
+    if g.using_alt { << &g.alt }
+    << &g.primary
+}
+
+fn (g $&ScreenGrid) active_rows_mut() $&[]TermRow {
+    if g.using_alt { << $&g.alt }
+    << $&g.primary
+}
+
+fn clear_row_in_slice(rows $&[]TermRow, idx int, cols int, pen &Cell) {
+    if rows[idx].cells.len == cols { row_reset_clear($&rows[idx], pen) }
+    else { rows[idx] = row_new(cols, pen) }
+}
+
 pub fn (g &ScreenGrid) screen_row(r int) &TermRow {
     idx := pcore.clamp_i(r, 0, g.rows - 1)
-    if g.using_alt { << &g.alt[idx] }
-    << &g.primary[idx]
+    rows := g.active_rows()
+    << &rows[idx]
 }
 
 pub fn (g $&ScreenGrid) screen_row_mut(r int) $&TermRow {
     idx := pcore.clamp_i(r, 0, g.rows - 1)
-    if g.using_alt { << $&g.alt[idx] }
-    << $&g.primary[idx]
+    rows := g.active_rows_mut()
+    << $&rows[idx]
 }
 
 pub fn (g $&ScreenGrid) mark_all_dirty() {
-    for r in 0:g.rows {
-        if g.using_alt { g.alt[r].dirty = true }
-        else { g.primary[r].dirty = true }
+    cnt := g.rows
+    rows := g.active_rows_mut()
+    for r in 0:cnt {
+        rows[r].dirty = true
     }
 }
 
 pub fn (g $&ScreenGrid) clear_dirty_flags() {
-    for r in 0:g.rows {
-        if g.using_alt { g.alt[r].dirty = false }
-        else { g.primary[r].dirty = false }
+    cnt := g.rows
+    rows := g.active_rows_mut()
+    for r in 0:cnt {
+        rows[r].dirty = false
     }
 }
 
@@ -273,22 +290,13 @@ pub fn (g $&ScreenGrid) scroll_up_region(top int, bottom int, count int, push_sb
             }
         }
         $r := t
+        rows := g.active_rows_mut()
         while r < b {
             next_r := r + 1
-            if g.using_alt {
-                copy_row_in_slice($&g.alt, r, next_r)
-            } else {
-                copy_row_in_slice($&g.primary, r, next_r)
-            }
+            copy_row_in_slice(rows, r, next_r)
             r += 1
         }
-        if g.using_alt {
-            if g.alt[b].cells.len == cols { row_reset_clear($&g.alt[b], &pen) }
-            else { g.alt[b] = row_new(cols, &pen) }
-        } else {
-            if g.primary[b].cells.len == cols { row_reset_clear($&g.primary[b], &pen) }
-            else { g.primary[b] = row_new(cols, &pen) }
-        }
+        clear_row_in_slice(rows, b, cols, &pen)
     }
 }
 
@@ -301,22 +309,13 @@ pub fn (g $&ScreenGrid) scroll_down_region(top int, bottom int, count int) {
     cols := g.cols
     for _ in 0:n {
         $r := b
+        rows := g.active_rows_mut()
         while r > t {
             prev_r := r - 1
-            if g.using_alt {
-                copy_row_in_slice($&g.alt, r, prev_r)
-            } else {
-                copy_row_in_slice($&g.primary, r, prev_r)
-            }
+            copy_row_in_slice(rows, r, prev_r)
             r -= 1
         }
-        if g.using_alt {
-            if g.alt[t].cells.len == cols { row_reset_clear($&g.alt[t], &pen) }
-            else { g.alt[t] = row_new(cols, &pen) }
-        } else {
-            if g.primary[t].cells.len == cols { row_reset_clear($&g.primary[t], &pen) }
-            else { g.primary[t] = row_new(cols, &pen) }
-        }
+        clear_row_in_slice(rows, t, cols, &pen)
     }
 }
 

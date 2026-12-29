@@ -1,0 +1,219 @@
+@prompt/core
+
+#strings
+
+pub const SNAP_NONE = 0
+pub const SNAP_TOP = 1
+pub const SNAP_BOTTOM = 2
+pub const SNAP_LEFT = 3
+pub const SNAP_RIGHT = 4
+pub const SNAP_TOP_LEFT = 5
+pub const SNAP_TOP_RIGHT = 6
+pub const SNAP_BOTTOM_LEFT = 7
+pub const SNAP_BOTTOM_RIGHT = 8
+pub const SNAP_CENTER = 9
+pub const SNAP_MAXIMIZE = 10
+
+pub const MAGNETIC_SNAP_PX = 20
+
+pub struct WindowRect {
+    pub x int
+    pub y int
+    pub w int
+    pub h int
+}
+
+fn wm_abs(v int) int {
+    if v < 0 { << -v }
+    << v
+}
+
+pub fn snap_mode_name(m int) string {
+    if m == SNAP_TOP { << "top" }
+    if m == SNAP_BOTTOM { << "bottom" }
+    if m == SNAP_LEFT { << "left" }
+    if m == SNAP_RIGHT { << "right" }
+    if m == SNAP_TOP_LEFT { << "top-left" }
+    if m == SNAP_TOP_RIGHT { << "top-right" }
+    if m == SNAP_BOTTOM_LEFT { << "bottom-left" }
+    if m == SNAP_BOTTOM_RIGHT { << "bottom-right" }
+    if m == SNAP_CENTER { << "center" }
+    if m == SNAP_MAXIMIZE { << "maximize" }
+    << "none"
+}
+
+pub fn parse_snap_mode(s &string) int {
+    low := to_lower_ascii(s)
+    if low == "none" || low == "float" || low == "restore" || low == "off" { << SNAP_NONE }
+    if low == "top" || low == "visor" || low == "quake" { << SNAP_TOP }
+    if low == "bottom" || low == "dock" { << SNAP_BOTTOM }
+    if low == "left" { << SNAP_LEFT }
+    if low == "right" { << SNAP_RIGHT }
+    if low == "top-left" || low == "tl" { << SNAP_TOP_LEFT }
+    if low == "top-right" || low == "tr" { << SNAP_TOP_RIGHT }
+    if low == "bottom-left" || low == "bl" { << SNAP_BOTTOM_LEFT }
+    if low == "bottom-right" || low == "br" { << SNAP_BOTTOM_RIGHT }
+    if low == "center" { << SNAP_CENTER }
+    if low == "maximize" || low == "max" || low == "fill" { << SNAP_MAXIMIZE }
+    << -1
+}
+
+fn snap_top_y(vis WindowRect, h int, bottom_up bool) int {
+    << sel_i(bottom_up, vis.y + vis.h - h, vis.y)
+}
+
+fn snap_bot_y(vis WindowRect, h int, bottom_up bool) int {
+    << sel_i(bottom_up, vis.y, vis.y + vis.h - h)
+}
+
+pub fn compute_snap_rect(mode int, vis WindowRect, float_w int, float_h int, bottom_up bool) WindowRect {
+    if vis.w <= 0 || vis.h <= 0 {
+        << WindowRect{x: vis.x, y: vis.y, w: max_i(640, float_w), h: max_i(380, float_h)}
+    }
+    min_w := min_i(640, vis.w)
+    min_h := min_i(380, vis.h)
+    half_w := vis.w / 2
+    rem_w := vis.w - half_w
+    half_h := vis.h / 2
+    rem_h := vis.h - half_h
+
+    if mode == SNAP_MAXIMIZE {
+        << vis
+    }
+    if mode == SNAP_TOP {
+        h := clamp_i((vis.h * 48) / 100, min_h, vis.h)
+        << WindowRect{x: vis.x, y: snap_top_y(vis, h, bottom_up), w: vis.w, h: h}
+    }
+    if mode == SNAP_BOTTOM {
+        h := clamp_i((vis.h * 48) / 100, min_h, vis.h)
+        << WindowRect{x: vis.x, y: snap_bot_y(vis, h, bottom_up), w: vis.w, h: h}
+    }
+    if mode == SNAP_LEFT {
+        << WindowRect{x: vis.x, y: vis.y, w: half_w, h: vis.h}
+    }
+    if mode == SNAP_RIGHT {
+        << WindowRect{x: vis.x + half_w, y: vis.y, w: rem_w, h: vis.h}
+    }
+    if mode == SNAP_TOP_LEFT {
+        << WindowRect{x: vis.x, y: snap_top_y(vis, half_h, bottom_up), w: half_w, h: half_h}
+    }
+    if mode == SNAP_TOP_RIGHT {
+        << WindowRect{x: vis.x + half_w, y: snap_top_y(vis, half_h, bottom_up), w: rem_w, h: half_h}
+    }
+    if mode == SNAP_BOTTOM_LEFT {
+        << WindowRect{x: vis.x, y: snap_bot_y(vis, rem_h, bottom_up), w: half_w, h: rem_h}
+    }
+    if mode == SNAP_BOTTOM_RIGHT {
+        << WindowRect{x: vis.x + half_w, y: snap_bot_y(vis, rem_h, bottom_up), w: rem_w, h: rem_h}
+    }
+    w := clamp_i(float_w, min_w, vis.w)
+    h := clamp_i(float_h, min_h, vis.h)
+    << WindowRect{
+        x: vis.x + (vis.w - w) / 2,
+        y: vis.y + (vis.h - h) / 2,
+        w: w,
+        h: h
+    }
+}
+
+pub fn compute_magnetic_align_rect(cur WindowRect, vis WindowRect, threshold int) WindowRect {
+    $nx := cur.x
+    $ny := cur.y
+    if threshold > 0 && vis.w > 0 && vis.h > 0 {
+        if wm_abs(cur.x - vis.x) <= threshold {
+            nx = vis.x
+        } else if wm_abs((cur.x + cur.w) - (vis.x + vis.w)) <= threshold {
+            nx = vis.x + vis.w - cur.w
+        }
+        if wm_abs(cur.y - vis.y) <= threshold {
+            ny = vis.y
+        } else if wm_abs((cur.y + cur.h) - (vis.y + vis.h)) <= threshold {
+            ny = vis.y + vis.h - cur.h
+        }
+    }
+    << WindowRect{x: nx, y: ny, w: cur.w, h: cur.h}
+}
+
+pub fn serialize_config_xun(cfg &PromptConfig) string {
+    $o := "# Prompt (令台) User Configuration\n"
+    o = o + "profile = \"" + cfg.active_profile + "\"\n"
+    o = o + "theme = \"" + cfg.theme_name + "\"\n"
+    o = o + "font_family = \"" + cfg.font_family + "\"\n"
+    o = o + "font_size = " + str(cfg.font_size) + "\n"
+    o = o + "line_height_pct = " + str(cfg.line_height_pct) + "\n"
+    o = o + "cell_width_pct = " + str(cfg.cell_width_pct) + "\n"
+    o = o + "bold_is_bright = " + sel_s(cfg.bold_is_bright, "true", "false") + "\n"
+    o = o + "chrome_style = \"" + chrome_style_name(cfg.chrome_style) + "\"\n"
+    o = o + "tab_bar_mode = \"" + tab_bar_mode_name(cfg.tab_bar_mode) + "\"\n"
+    o = o + "show_statusbar = " + sel_s(cfg.show_statusbar, "true", "false") + "\n"
+    o = o + "show_semantic_gutter = " + sel_s(cfg.show_semantic_gutter, "true", "false") + "\n"
+    o = o + "scrollbar_mode = \"" + scrollbar_mode_name(cfg.scrollbar_mode) + "\"\n"
+    o = o + "window_width = " + str(cfg.window_width) + "\n"
+    o = o + "window_height = " + str(cfg.window_height) + "\n"
+    o = o + "always_on_top = " + sel_s(cfg.always_on_top, "true", "false") + "\n"
+    o = o + "magnetic_snap = " + sel_s(cfg.magnetic_snap, "true", "false") + "\n"
+    if cfg.window_snap != SNAP_NONE && cfg.window_snap != SNAP_CENTER {
+        o = o + "window_snap = \"" + snap_mode_name(cfg.window_snap) + "\"\n"
+    }
+    o = o + "window_padding_x = " + str(cfg.window_padding_x) + "\n"
+    o = o + "window_padding_y = " + str(cfg.window_padding_y) + "\n"
+    o = o + "pane_gap = " + str(cfg.pane_gap) + "\n"
+    o = o + "pane_dim_inactive_pct = " + str(cfg.pane_dim_inactive_pct) + "\n"
+    o = o + "background_opacity_pct = " + str(cfg.background_opacity_pct) + "\n"
+    o = o + "cursor_shape = \"" + cursor_shape_name(cfg.cursor_shape) + "\"\n"
+    o = o + "cursor_blink = " + sel_s(cfg.cursor_blink, "true", "false") + "\n"
+    o = o + "visual_bell = " + sel_s(cfg.visual_bell, "true", "false") + "\n"
+    o = o + "copy_on_select = " + sel_s(cfg.copy_on_select, "true", "false") + "\n"
+    o = o + "option_as_meta = " + sel_s(cfg.option_as_meta, "true", "false") + "\n"
+    o = o + "auto_close_session = " + sel_s(cfg.auto_close_session, "true", "false") + "\n"
+    o = o + "confirm_multiline_paste = " + sel_s(cfg.confirm_multiline_paste, "true", "false") + "\n"
+    o = o + "show_timestamps = " + sel_s(cfg.show_timestamps, "true", "false") + "\n"
+    o = o + "scrollback_lines = " + str(cfg.scrollback_lines) + "\n"
+    o = o + "osc52_clipboard = \"" + cfg.osc52_mode + "\"\n"
+    o = o + "bracketed_paste_sanitize = " + sel_s(cfg.bracketed_paste_sanitize, "true", "false") + "\n"
+    o = o + "shell = \"" + cfg.shell_name + "\"\n"
+    if cfg.shell_args.len > 0 { o = o + "shell_args = \"" + cfg.shell_args + "\"\n" }
+    if cfg.startup_cwd.len > 0 { o = o + "startup_cwd = \"" + cfg.startup_cwd + "\"\n" }
+    if cfg.xush_prompt.len > 0 { o = o + "xush_prompt = \"" + cfg.xush_prompt + "\"\n" }
+    o = o + "show_welcome = " + sel_s(cfg.xush_welcome, "true", "false") + "\n"
+    o = o + "zle_syntax_highlight = " + sel_s(cfg.zle_syntax_highlight, "true", "false") + "\n"
+    o = o + "zle_autosuggest = " + sel_s(cfg.zle_autosuggest, "true", "false") + "\n"
+    o = o + "history_limit = " + str(cfg.history_limit) + "\n"
+    o = o + "locale = \"" + cfg.locale_tag + "\"\n"
+    if cfg.custom_bg >= 0 { o = o + "custom_bg = \"" + format_hex_rgb(cfg.custom_bg) + "\"\n" }
+    if cfg.custom_fg >= 0 { o = o + "custom_fg = \"" + format_hex_rgb(cfg.custom_fg) + "\"\n" }
+    if cfg.custom_cursor >= 0 { o = o + "custom_cursor = \"" + format_hex_rgb(cfg.custom_cursor) + "\"\n" }
+    if cfg.custom_selection >= 0 { o = o + "custom_selection = \"" + format_hex_rgb(cfg.custom_selection) + "\"\n" }
+    if cfg.custom_accent >= 0 { o = o + "custom_accent = \"" + format_hex_rgb(cfg.custom_accent) + "\"\n" }
+    for ai in 0:16 {
+        if cfg.custom_ansi[ai] >= 0 {
+            o = o + "custom_ansi_" + str(ai) + " = \"" + format_hex_rgb(cfg.custom_ansi[ai]) + "\"\n"
+        }
+    }
+    kb_s := serialize_nondefault_keybinds(&cfg.keys)
+    if kb_s.len > 0 {
+        o = o + "\n# Custom Keybindings\n" + kb_s
+    }
+    for i in 0:cfg.profiles.len {
+        p := &cfg.profiles[i]
+        if p.name != "default" {
+            o = o + "\n[profile." + p.name + "]\n"
+            o = o + "theme = \"" + p.theme_name + "\"\n"
+            o = o + "chrome_style = \"" + chrome_style_name(p.chrome_style) + "\"\n"
+            o = o + "font_size = " + str(p.font_size) + "\n"
+            o = o + "line_height_pct = " + str(p.line_height_pct) + "\n"
+            o = o + "window_padding_x = " + str(p.window_padding_x) + "\n"
+            o = o + "window_padding_y = " + str(p.window_padding_y) + "\n"
+            o = o + "cursor_shape = \"" + cursor_shape_name(p.cursor_shape) + "\"\n"
+            o = o + "pane_dim_inactive_pct = " + str(p.pane_dim_inactive_pct) + "\n"
+            if p.tab_bar_mode >= 0 { o = o + "tab_bar_mode = \"" + tab_bar_mode_name(p.tab_bar_mode) + "\"\n" }
+            if p.background_opacity_pct >= 10 { o = o + "background_opacity_pct = " + str(p.background_opacity_pct) + "\n" }
+            if p.shell_name.len > 0 { o = o + "shell = \"" + p.shell_name + "\"\n" }
+            if p.startup_cwd.len > 0 { o = o + "startup_cwd = \"" + p.startup_cwd + "\"\n" }
+            if p.custom_accent == -1 { o = o + "custom_accent = \"reset\"\n" }
+            else if p.custom_accent >= 0 { o = o + "custom_accent = \"" + format_hex_rgb(p.custom_accent) + "\"\n" }
+            if p.always_on_top >= 0 { o = o + "always_on_top = " + sel_s(p.always_on_top > 0, "true", "false") + "\n" }
+        }
+    }
+    << o
+}

@@ -8,6 +8,7 @@ psh #prompt/shell
 pcomp #prompt/comp
 pzle #prompt/zle
 prend #prompt/render
+peng #prompt/engine
 papp #prompt/app
 #os
 
@@ -129,6 +130,68 @@ fn test_phase3_xush_language_engine(s $&TestSuite) {
     _ := env.eval_line(&"popd > /dev/null", false)
     s.check(in_sub && env.cwd == tmp_dir, "pushd and popd directory stack")
 
+    // ls -l / -ln / -lh / -ld / symlink metadata (owner, group, mode, nlink, size, target)
+    if plat.platform_is_hosted() {
+        a_path := tmp_dir + "/a.txt"
+        a_nm := "a.txt"
+        $ok_a := false
+        st_a := psh.shell_fs_lstat_entry(&a_path, &a_nm, $&ok_a)
+        exp_owner := psh.shell_fs_uid_name(st_a.uid)
+        exp_group := psh.shell_fs_gid_name(st_a.gid)
+        r_ll := env.eval_line(&"ls -l", false)
+        s.check(
+            ok_a &&
+            r_ll.exit_code == 0 &&
+            exp_owner.len > 0 &&
+            exp_group.len > 0 &&
+            pcore.index_of(&r_ll.output, "total ", 0) >= 0 &&
+            pcore.index_of(&r_ll.output, "-rw-", 0) >= 0 &&
+            pcore.index_of(&r_ll.output, "drwx", 0) >= 0 &&
+            pcore.index_of(&r_ll.output, exp_owner, 0) >= 0 &&
+            pcore.index_of(&r_ll.output, exp_group, 0) >= 0 &&
+            pcore.index_of(&r_ll.output, "a.txt", 0) >= 0,
+            "ls -l outputs total, permissions, owner username, group name, and entries"
+        )
+
+        r_ln := env.eval_line(&"ls -ln a.txt", false)
+        s.check(
+            r_ln.exit_code == 0 &&
+            pcore.index_of(&r_ln.output, "-rw-", 0) >= 0 &&
+            pcore.index_of(&r_ln.output, " " + str(st_a.uid) + " ", 0) >= 0 &&
+            pcore.index_of(&r_ln.output, " " + str(st_a.gid) + " ", 0) >= 0 &&
+            pcore.index_of(&r_ln.output, "a.txt", 0) >= 0,
+            "ls -ln <file> outputs numeric uid/gid and full long metadata"
+        )
+
+        r_lh := env.eval_line(&"ls -lh a.txt", false)
+        s.check(
+            r_lh.exit_code == 0 &&
+            pcore.index_of(&r_lh.output, "B ", 0) >= 0 &&
+            pcore.index_of(&r_lh.output, "a.txt", 0) >= 0,
+            "ls -lh formats human-readable file size"
+        )
+
+        r_ld := env.eval_line(&"ls -ld sub1", false)
+        s.check(
+            r_ld.exit_code == 0 &&
+            pcore.index_of(&r_ld.output, "drwx", 0) >= 0 &&
+            pcore.index_of(&r_ld.output, "total ", 0) < 0 &&
+            pcore.index_of(&r_ld.output, "sub1", 0) >= 0,
+            "ls -ld lists directory entry itself without contents"
+        )
+
+        if xu_target_os() != plat.PLAT_WINDOWS {
+            _ := env.eval_line(&"ln -s a.txt sym_a.txt", false)
+            r_sym := env.eval_line(&"ls -l sym_a.txt", false)
+            s.check(
+                r_sym.exit_code == 0 &&
+                pcore.starts_with(&r_sym.output, "l") &&
+                pcore.index_of(&r_sym.output, " -> a.txt", 0) >= 0,
+                "ls -l on symlink shows l mode prefix and -> target"
+            )
+        }
+    }
+
     // Hosted external binary execution
     if plat.platform_is_hosted() && xu_target_os() != plat.PLAT_WINDOWS {
         r_ext := env.eval_line(&"/bin/echo external_ok_123", false)
@@ -166,6 +229,9 @@ fn test_phase4_completion_and_zle(s $&TestSuite) {
 
     c_cat := pcomp.complete_line(&env, &"cat no", 6)
     s.check(c_cat.common_suffix == "te_file.txt ", "`cat no<TAB>` completes regular file path")
+
+    c_ls := pcomp.complete_line(&env, &"ls -lh", 6)
+    s.check(c_ls.candidates.len >= 2 && c_ls.candidates[0] == "-lh", "`ls -lh<TAB>` completes ls option flags")
 
     // Syntax highlighting checks
     hl_ok := pzle.highlight_command_line(&env, &"grep -i 'pat' \$PWD | wc -l", &" --help", true)
@@ -271,20 +337,429 @@ fn test_phase5_workspace_ux_palette_and_selection(s $&TestSuite) {
     s.check(app.cfg.tab_bar_mode == pcore.TABBAR_BOTTOM && app.theme.accent_rgb == 0x38BDF8, "`ui tabbar bottom` & `ui accent #38BDF8` updated live config/theme")
     s.check(app.toast_title == "BuildReady" && app.toast_body == "AllChecksGreen" && app.toast_ticks > 0, "`notify` triggered live OSC 777 Toast banner")
 
-    // Fuzzy Command Palette filtering, execution & modal rendering
-    zen_hits := papp.filter_palette_actions(&"zen")
+    // Fuzzy Command Palette filtering, custom profile visibility, execution & modal rendering
+    app.cfg.profiles.push(pcore.UiProfile{
+        name: "nightops",
+        theme_name: "dracula",
+        chrome_style: pcore.CHROME_COMPACT,
+        font_size: 15,
+        line_height_pct: 115,
+        window_padding_x: 10,
+        window_padding_y: 8,
+        cursor_shape: pcore.CURSOR_BAR,
+        pane_dim_inactive_pct: 20,
+        tab_bar_mode: -1,
+        background_opacity_pct: -1,
+        shell_name: "",
+        startup_cwd: "",
+        custom_accent: -2,
+        always_on_top: -1
+    })
+    np_hits := papp.filter_palette_actions(&app.cfg, &"nightops")
+    s.check(np_hits.len >= 1 && np_hits[0].id == "profile:nightops", "Fuzzy Command Palette dynamically exposed custom [profile.nightops]")
+    zen_hits := papp.filter_palette_actions(&app.cfg, &"zen")
     s.check(zen_hits.len >= 1 && zen_hits[0].id == "chrome:zen", "Fuzzy Command Palette matched 'zen' -> chrome:zen")
     papp.execute_palette_action($&app, &"theme:gruvbox-dark")
     s.check(app.cfg.theme_name == "gruvbox-dark", "Command Palette action switched theme to gruvbox-dark")
 
+    // Custom keybinding chord runtime trigger (rebind new_tab -> Cmd+Alt+N)
+    app.cfg.keys.new_tab = pcore.KeyChord{mods: pcore.MOD_CMD | pcore.MOD_ALT, key: 110}
+    tabs_before := app.tabs.len
+    _ := app.handle_key_down(110, pcore.MOD_CMD | pcore.MOD_ALT)
+    s.check(app.tabs.len == tabs_before + 1, "rebound keybind_new_tab=cmd+alt+n opened a new tab")
+    _ := app.close_active_pane_or_tab()
+
+    // 5-tab iTerm2 Settings Modal Tab 0 (General): switch locale to en-US, toggle blink & save to --config path
+    tmp_cfg_path := "/tmp/prompt_prefs_test_" + str(os.getpid()) + ".xun"
+    app.cfg.config_path = tmp_cfg_path + ""
+    app.prefs_open = true
+    app.prefs_tab = 0
+    app.render($&raster, $&fonts)
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    papp.prefs_panel_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    _ := app.handle_pointer_down(px + pw - 146, py + 121) // click English segment in seg_locale
+    _ := app.handle_pointer_down(px + 54, py + 305) // toggle Cursor Blink switch
+    _ := app.handle_pointer_down(px + pw - 99, py + ph - 27) // click Save config.xun
+    saved_txt := plat.try_read(tmp_cfg_path + "", "")
+    s.check(app.locale == 0 && !app.cfg.cursor_blink && pcore.index_of(&saved_txt, "locale = \"en-US\"", 0) >= 0 && pcore.index_of(&saved_txt, "keybind_new_tab = \"cmd+alt+n\"", 0) >= 0, "General prefs tab switched locale/blink and saved custom keybind to explicit config path")
+    _ := os.remove(tmp_cfg_path) >>> (err) {
+        _ := err
+        <<
+    }
+
+    // Tab 3 (Colors) live hex editing & Tab 4 (Keys) live chord recording
+    app.prefs_tab = 3
+    app.prefs_color_slot = 4
+    app.prefs_color_hex = ""
+    app.prefs_color_editing = true
+    hex_in := "#22D3EE"
+    _ := app.handle_text_input(&hex_in)
+    _ := app.handle_key_down(13, 0)
+    s.check(app.cfg.custom_accent == 0x22D3EE && app.theme.accent_rgb == 0x22D3EE, "Colors tab hex editor applied #22D3EE live")
+
+    app.prefs_tab = 4
+    app.prefs_key_page = 0
+    app.render($&raster, $&fonts)
+    _ := app.handle_pointer_down(px + pw - 136, py + 159) // click row 0 chord button (Command Palette)
+    s.check(app.prefs_key_recording == 0, "Keys tab entered recording mode on row 0")
+    _ := app.handle_key_down(111, pcore.MOD_CMD | pcore.MOD_ALT) // Cmd+Alt+O
+    s.check(app.prefs_key_recording == -1 && pcore.chord_matches(app.cfg.keys.palette, 111, pcore.MOD_CMD | pcore.MOD_ALT, true), "Keys tab recorded Cmd+Alt+O chord for palette")
+    app.prefs_open = false
+
+    // Context menu open & Split Vertically
+    panes_before_ctx := app.panes.len
+    _ := app.handle_pointer_down_ex(200, 200, 2, 0, fonts.cell_w, fonts.cell_h)
+    s.check(app.ctx_menu_open, "right-click opened context menu")
+    $cm_x := 0
+    $cm_y := 0
+    $cm_w := 0
+    $cm_h := 0
+    papp.context_menu_bounds(&app, $&cm_x, $&cm_y, $&cm_w, $&cm_h)
+    _ := app.handle_pointer_down(cm_x + 20, cm_y + 6 + 3 * 26 + 10) // item 3: Split Vertically
+    s.check(!app.ctx_menu_open && app.panes.len == panes_before_ctx + 1, "context menu Split Vertically created a new pane")
+
+    // Geometric Cmd+Alt+Left/Right focus navigation across split panes
+    app.layout(app.width, app.height, &fonts)
+    right_pid := app.tabs[app.active_tab].active_pane_id
+    _ := app.handle_key_down(pcore.KEY_LEFT, pcore.MOD_CMD | pcore.MOD_ALT)
+    left_pid := app.tabs[app.active_tab].active_pane_id
+    s.check(left_pid != right_pid, "Cmd+Alt+Left moved focus to left split pane")
+    _ := app.handle_key_down(pcore.KEY_RIGHT, pcore.MOD_CMD | pcore.MOD_ALT)
+    s.check(app.tabs[app.active_tab].active_pane_id == right_pid, "Cmd+Alt+Right moved focus back to right split pane")
+    _ := app.close_active_pane_or_tab()
+
+    // Multi-line paste confirmation dialog & paste_history
+    ml_payload := "echo one\necho two"
+    app.request_paste_text(&ml_payload)
+    s.check(app.paste_dlg_open && app.paste_dlg_lines == 2 && app.paste_history.len >= 1, "multi-line paste triggered confirmation dialog and recorded history")
+    _ := app.handle_key_down(13, 0) // confirm paste
+    s.check(!app.paste_dlg_open, "Enter confirmed and closed multi-line paste dialog")
+
+    // Search bar [x] close button
+    app.search_open = true
+    $sb_x := 0
+    $sb_y := 0
+    $sb_w := 0
+    papp.search_bar_bounds(app.width, app.chrome_top_height(), $&sb_x, $&sb_y, $&sb_w)
+    _ := app.handle_pointer_down(sb_x + sb_w - 20, sb_y + 16)
+    s.check(!app.search_open, "search bar close button dismissed search overlay")
+
+    // Inline tab rename via double-click
+    app.cfg.tab_bar_mode = pcore.TABBAR_TOP
+    app.cfg.chrome_style = pcore.CHROME_FULL
+    app.click_age_ticks = 999
+    _ := app.handle_pointer_down(40, pcore.TITLEBAR_H + 14)
+    _ := app.handle_pointer_down(40, pcore.TITLEBAR_H + 14)
+    s.check(app.tab_rename_idx == 0, "double-clicking tab entered inline rename mode")
+    app.tab_rename_buf = ""
+    ren_s := "OpsTab"
+    _ := app.handle_text_input(&ren_s)
+    _ := app.handle_key_down(13, 0)
+    s.check(app.tab_rename_idx == -1 && app.tabs[0].custom_title && app.tabs[0].title == "OpsTab", "Enter committed inline renamed tab title")
+
+    // Custom tab title via `ui title` and live `ui option-meta` / `ui timestamps` via unified KV registry
+    _ := app.panes[pi].run_command_line("ui title BuildBox; ui option-meta off; ui timestamps on")
+    _ := app.tick()
+    s.check(app.tabs[0].custom_title && app.tabs[0].title == "BuildBox", "`ui title BuildBox` renamed active tab")
+    s.check(!app.cfg.option_as_meta && app.cfg.show_timestamps, "`ui option-meta off; ui timestamps on` applied through unified KV registry")
+
+    // Shared `ui` subcommand completion & titlebar hitbox helper (5 distinct icon buttons)
+    $c_env := psh.shell_env_new("/tmp")
+    cr_opt := pcomp.complete_line(&c_env, &"ui opt", 6)
+    cr_thm := pcomp.complete_line(&c_env, &"ui theme tok", 12)
+    cr_tb := pcomp.complete_line(&c_env, &"ui tool", 7)
+    s.check(cr_opt.candidates.len == 1 && cr_opt.candidates[0] == "option-meta", "comp completed `ui opt` -> option-meta from canonical registry")
+    s.check(cr_thm.candidates.len == 1 && cr_thm.candidates[0] == "tokyo-night", "comp completed `ui theme tok` -> tokyo-night")
+    s.check(cr_tb.candidates.len == 1 && cr_tb.candidates[0] == "toolbelt", "comp completed `ui tool` -> toolbelt")
+    $tb_hits_ok := papp.TITLEBAR_BTN_COUNT == 7
+    for bi in 0:papp.TITLEBAR_BTN_COUNT {
+        if papp.titlebar_button_index_at(1120, papp.titlebar_button_x(1120, bi) + 10, 14) != bi { tb_hits_ok = false }
+    }
+    s.check(tb_hits_ok, "titlebar_button_index_at matched all 7 distinct icon button positions")
+
+    // Command Palette top-right close icon button & Paste Dialog top-right close icon button
     app.palette_open = true
     app.palette_query = "split"
     app.render($&raster, $&fonts)
-    app.palette_open = false
+    $pal_x := 0
+    $pal_y := 0
+    $pal_w := 0
+    $pal_h := 0
+    papp.palette_modal_bounds(app.width, app.height, $&pal_x, $&pal_y, $&pal_w, $&pal_h)
+    _ := app.handle_pointer_down(pal_x + pal_w - 18, pal_y + 14)
+    s.check(!app.palette_open, "Command Palette close icon button dismissed palette")
+
+    app.request_paste_text(&"lineA\nlineB")
+    $pd_x := 0
+    $pd_y := 0
+    $pd_w := 0
+    $pd_h := 0
+    papp.paste_dialog_bounds(app.width, app.height, $&pd_x, $&pd_y, $&pd_w, $&pd_h)
+    _ := app.handle_pointer_down(pd_x + pd_w - 18, pd_y + 14)
+    s.check(!app.paste_dlg_open, "Paste Confirmation dialog close icon button dismissed dialog")
+
+    // Search Bar Aa Case-Sensitive toggle button
+    app.search_open = true
+    app.search_case_sensitive = false
+    papp.search_bar_bounds(app.width, app.chrome_top_height(), $&sb_x, $&sb_y, $&sb_w)
+    _ := app.handle_pointer_down(sb_x + sb_w - 102, sb_y + 16)
+    s.check(app.search_case_sensitive, "search bar Aa button toggled case-sensitive matching")
+    app.search_open = false
+
+    // Status bar interactive quick-pills (Opacity toggle & Theme cycle) + stepper_hit + auto_persist
+    app.cfg.show_statusbar = true
+    app.cfg.background_opacity_pct = 82
+    app.toggle_quick_opacity()
+    s.check(app.cfg.background_opacity_pct == 100 && app.last_translucent_opacity == 82, "quick opacity toggled 82% -> 100% while remembering translucent level")
+    _ := app.handle_pointer_down(app.width - 165, app.height - 10) // Opacity pill
+    s.check(app.cfg.background_opacity_pct == 82, "status bar opacity pill restored remembered 82% translucency")
+    old_thm := app.cfg.theme_name + ""
+    _ := app.handle_pointer_down(app.width - 245, app.height - 10) // Theme pill
+    s.check(app.cfg.theme_name != old_thm, "status bar theme pill cycled active color scheme")
+    s.check(papp.stepper_hit(10, 10, 0, 0, 200, 28) == -1 && papp.stepper_hit(100, 10, 0, 0, 200, 28) == 0 && papp.stepper_hit(190, 10, 0, 0, 200, 28) == 1, "stepper_hit mapped minus/center/plus regions cleanly")
+
+    auto_cfg_path := "/tmp/prompt_auto_persist_" + str(os.getpid()) + ".xun"
+    app.cfg.config_path = auto_cfg_path + ""
+    app.auto_persist = true
+    app.adjust_font_size(1)
+    flushed := app.flush_auto_save()
+    auto_txt := plat.try_read(auto_cfg_path + "", "")
+    s.check(flushed && pcore.index_of(&auto_txt, "font_size = " + str(app.cfg.font_size), 0) >= 0, "auto_persist debounce flushed setting changes to config.xun")
+    app.auto_persist = false
+    _ := os.remove(auto_cfg_path) >>> (err) {
+        _ := err
+        <<
+    }
+
+    // Toolbelt toggle via titlebar button 5, Marks/Paste/Actions tabs, Equalize, Swap, Read-Only, Duplicate, Export
+    _ := app.handle_pointer_down(papp.titlebar_button_x(app.width, 5) + 12, 14)
+    s.check(app.is_toolbelt_visible(), "titlebar button 5 toggled docked Toolbelt sidebar")
+    app.render($&raster, $&fonts)
+    $t_x := 0
+    $t_y := 0
+    $t_w := 0
+    $t_h := 0
+    _ := papp.toolbelt_bounds(&app, $&t_x, $&t_y, $&t_w, $&t_h)
+    app.toolbelt_tab = 0
+    _ := app.handle_pointer_down(t_x + 40, t_y + 80) // jump to mark row
+    app.toolbelt_tab = 1
+    app.render($&raster, $&fonts)
+    app.toolbelt_tab = 2
+    app.render($&raster, $&fonts)
+    _ := app.split_active_pane(true)
+    app.tabs[app.active_tab].nodes[app.tabs[app.active_tab].root_idx].ratio_permille = 720
+    app.equalize_tab_splits()
+    s.check(app.tabs[app.active_tab].nodes[app.tabs[app.active_tab].root_idx].ratio_permille == 500, "equalize_tab_splits reset split ratio to 500")
+    before_ids := app.all_tab_pane_ids(app.active_tab)
+    act_swap_id := app.tabs[app.active_tab].active_pane_id
+    $act_pos := 0
+    for bi_s in 0:before_ids.len {
+        if before_ids[bi_s] == act_swap_id { act_pos = bi_s }
+    }
+    $nxt_pos := 0
+    if act_pos + 1 < before_ids.len { nxt_pos = act_pos + 1 }
+    app.swap_active_pane()
+    after_ids := app.all_tab_pane_ids(app.active_tab)
+    s.check(before_ids.len >= 2 && after_ids.len == before_ids.len && after_ids[act_pos] == before_ids[nxt_pos] && after_ids[nxt_pos] == before_ids[act_pos], "swap_active_pane swapped sibling leaf pane IDs")
+    _ := app.close_active_pane_or_tab()
+
+    // Read-Only pane input guard
+    app.toggle_active_pane_readonly()
+    ro_sent := app.dispatch_text_to_panes(&"blocked")
+    s.check(!ro_sent && app.panes[app.active_pane_index()].read_only, "read-only pane blocked text input")
+    app.toggle_active_pane_readonly()
+
+    // Duplicate tab & move tab left/right
+    tabs_pre_dup := app.tabs.len
+    app.duplicate_active_tab()
+    s.check(app.tabs.len == tabs_pre_dup + 1, "duplicate_active_tab created a sibling tab")
+    dup_title := app.tabs[app.active_tab].title + ""
+    app.move_active_tab(-1)
+    s.check(app.tabs[app.active_tab].title == dup_title, "move_active_tab(-1) moved active tab left")
+    _ := app.close_active_pane_or_tab()
+
+    // Export transcript & keyboard Shift+PgUp scrollback
+    exp_path := app.export_active_pane_transcript()
+    exp_txt := plat.try_read(exp_path + "", "")
+    s.check(exp_path.len > 0 && exp_txt.len > 0, "export_active_pane_transcript wrote non-empty transcript file")
+    _ := os.remove(exp_path) >>> (err) {
+        _ := err
+        <<
+    }
+    pi_sb := app.active_pane_index()
+    for _ in 0:30 { app.panes[pi_sb].term.feed(&"scroll line\r\n") }
+    app.panes[pi_sb].term.grid.view_offset = 0
+    _ := app.handle_key_down(pcore.KEY_PGUP, pcore.MOD_SHIFT)
+    s.check(app.panes[pi_sb].term.grid.view_offset > 0, "Shift+PgUp scrolled active pane into scrollback")
+    // Click floating scrollback "↓ +N" pill to jump straight back to live output
+    _ := app.handle_pointer_down_ex(app.panes[pi_sb].x + app.panes[pi_sb].w - 30, app.panes[pi_sb].y + app.panes[pi_sb].h - 16, 1, 0, fonts.cell_w, fonts.cell_h)
+    s.check(app.panes[pi_sb].term.grid.view_offset == 0, "floating scrollback pill jumped back to bottom")
+
+    // Context-aware Right-Click over plain-text URL populates ctx_menu_link
+    app.panes[pi_sb].term.feed(&"\r\nhttps://xulang.org/prompt\r\n")
+    app.layout(app.width, app.height, &fonts)
+    st_ctx := prend.pane_style_from_config(&app.cfg, true)
+    u_row := app.panes[pi_sb].term.grid.cur_row - 1
+    u_px := app.panes[pi_sb].x + prend.pane_left_inset(&st_ctx) + 6 * fonts.cell_w
+    u_py := app.panes[pi_sb].y + pcore.max_i(2, st_ctx.pad_y) + u_row * fonts.cell_h + 2
+    _ := app.handle_pointer_down_ex(u_px, u_py, 2, 0, fonts.cell_w, fonts.cell_h)
+    s.check(app.ctx_menu_open && app.ctx_menu_link == "https://xulang.org/prompt", "context-aware right-click detected plain-text URL for Copy Link")
+    app.ctx_menu_open = false
+    app.ctx_menu_link = ""
+
+    app.toolbelt_open = false
 
     // Close active split pane -> collapses split tree back to 1 pane in tab
-    _ := app.close_active_pane_or_tab()
+    if app.all_tab_pane_ids(0).len > 1 {
+        _ := app.close_active_pane_or_tab()
+    }
     s.check(app.all_tab_pane_ids(0).len == 1 && !app.request_exit, "close_active_pane_or_tab collapsed binary split tree to remaining sibling")
+}
+
+fn test_custom_xushrc_and_prompt(s $&TestSuite) {
+    if !plat.platform_is_hosted() { << }
+    // Custom $PROMPT template + fn xush_prompt() without clobbering $?
+    $z := pzle.zle_new("/tmp")
+    z.history_path = ""
+    _ := z.env.eval_line(&"USER=tester; PROMPT='\\u:\\W \\$ '", false)
+    pf := z.env.format_prompt_live(true)
+    s.check(pcore.index_of(&pf, "tester:tmp ❯ ", 0) >= 0 && pcore.index_of(&pf, "]133;A", 0) >= 0 && pcore.index_of(&pf, "]133;B", 0) >= 0, "custom $PROMPT template rendered with preserved OSC 133;A/B marks")
+
+    _ := z.env.eval_line(&"fn xush_prompt() { echo 'fn> '; }; false", false)
+    pf2 := z.env.format_prompt_live(true)
+    s.check(pcore.index_of(&pf2, "fn> ", 0) >= 0 && z.env.last_exit == 1, "fn xush_prompt() rendered custom prompt without clobbering $?")
+
+    // ~/.xushrc (via $XUSHRC) stdout OSC sequence propagates into live PromptApp theme
+    rc_path := "/tmp/prompt_test_xushrc_" + str(os.getpid())
+    _ := plat.atomic_write_file(rc_path + "", "ui theme dracula\n")
+    _ := os.setenv("XUSHRC", rc_path + "") >>> (err) {
+        _ := err
+        <<
+    }
+    $app_rc := papp.app_new(800, 500, pcore.config_default(), "/tmp")
+    _ := app_rc.tick()
+    _ := os.setenv("XUSHRC", "") >>> (err) {
+        _ := err
+        <<
+    }
+    _ := os.remove(rc_path) >>> (err) {
+        _ := err
+        <<
+    }
+    s.check(app_rc.cfg.theme_name == "dracula", "XUSHRC `ui theme dracula` output propagated via initial_stream() into live PromptApp")
+}
+
+fn test_vi_keys_decscusr_and_fg_pty_handoff(s $&TestSuite) {
+    if !plat.platform_is_hosted() || xu_target_os() == plat.PLAT_WINDOWS { << }
+    $t := pvt.terminal_new(80, 24, 128, "/tmp", "write-only")
+    esc_s := t.encode_key(91, pcore.MOD_CTRL)
+    gs_s := t.encode_key(93, pcore.MOD_CTRL)
+    rs_s := t.encode_key(54, pcore.MOD_CTRL)
+    s.check(esc_s.len == 1 && (esc_s[0] & 255) == 27 && gs_s.len == 1 && (gs_s[0] & 255) == 29 && rs_s.len == 1 && (rs_s[0] & 255) == 30, "encode_key maps Ctrl+[ (ESC), Ctrl+] (GS), and Ctrl+6 (RS) for vi/vim")
+
+    e_seq := pcore.esc()
+    t.feed(&(e_seq + "[6 q"))
+    is_bar := t.grid.cursor_shape == pcore.CURSOR_BAR
+    t.feed(&(e_seq + "[2 q"))
+    is_blk := t.grid.cursor_shape == pcore.CURSOR_BLOCK
+    s.check(is_bar && is_blk, "DECSCUSR switches cursor shape between Insert bar and Normal block")
+
+    // Foreground PTY handoff inside built-in xush TermView (simulates vi/vim/less alt-screen TUI lifecycle)
+    $cfg := pcore.config_default()
+    cfg.shell_name = "xush"
+    $tv := peng.termview_new(99, 80, 24, &cfg, "/tmp")
+    cmd := "/bin/sh -c 'printf \"\\033[?1049hALT_VI_OK\"; read x; printf \"\\033[?1049l\"'"
+    _ := tv.run_command_line(cmd)
+    $entered_alt := false
+    for _ in 0:60 {
+        _ := tv.pump_io()
+        vis := tv.term.grid.dump_visible_text()
+        if tv.has_fg_pty() && tv.term.grid.using_alt && pcore.index_of(&vis, "ALT_VI_OK", 0) >= 0 {
+            entered_alt = true
+            <-
+        }
+        plat.platform_sleep_ms(10)
+    }
+    s.check(entered_alt, "xush foreground PTY handoff launched interactive alt-screen TUI and rendered ALT_VI_OK")
+    _ := tv.send_text(&"q\r")
+    $exited_clean := false
+    for _ in 0:60 {
+        _ := tv.pump_io()
+        if !tv.has_fg_pty() && !tv.term.grid.using_alt && tv.zle.env.last_exit == 0 {
+            exited_clean = true
+            <-
+        }
+        plat.platform_sleep_ms(10)
+    }
+    tv.close_session()
+    s.check(exited_clean, "foreground PTY received interactive input, exited alt-screen, and restored xush prompt with exit 0")
+}
+
+fn read_raster_pixel_u32(r $&plat.SwRaster, x int, y int) int {
+    base := r.pix_ptr() as usize
+    if base == usize(0) || x < 0 || x >= r.width || y < 0 || y >= r.height { << 0 }
+    unsafe {
+        p := (base + usize((y * r.width + x) * 4)) as *raw u32
+        << int(*p)
+    }
+}
+
+fn test_lifted_connected_tabs(s $&TestSuite) {
+    $cfg := pcore.config_default()
+    cfg.chrome_style = pcore.CHROME_FULL
+    cfg.tab_bar_mode = pcore.TABBAR_TOP
+    cfg.background_opacity_pct = 100
+    $app := papp.app_new(1120, 700, cfg, "/Users/dmy/work/xulang-org/prompt")
+    $raster := plat.sw_raster_new(1120, 700)
+    $fonts := prend.font_context_new(14, false)
+
+    // Concise basename label
+    app.panes[0].term.osc.cwd = "/Users/dmy/work/xulang-org/prompt"
+    app.panes[0].term.osc.window_title = ""
+    s.check(app.resolved_tab_title(0) == "prompt", "lifted tab uses concise directory basename 'prompt'")
+
+    // Render and check content-fitted tab width & seamless bottom opening
+    app.needs_full_redraw = true
+    app.render($&raster, $&fonts)
+    s.check(app.tab_hit_ws.len == 1 && app.tab_hit_ws[0] >= 96 && app.tab_hit_ws[0] <= 140, "single short tab fits tightly (96..140px) without dead empty void")
+    seam_y := pcore.TITLEBAR_H + pcore.TABBAR_H - 1
+    below_y := pcore.TITLEBAR_H + pcore.TABBAR_H + 2
+    seam_px := read_raster_pixel_u32($&raster, app.tab_hit_xs[0] + 20, seam_y)
+    below_px := read_raster_pixel_u32($&raster, app.tab_hit_xs[0] + 20, below_y)
+    expected_opaque := (0xFF << 24) | (app.theme.canvas_bg & 0x00FFFFFF)
+    s.check(seam_px == expected_opaque && below_px == expected_opaque, "active lifted tab bottom seam merges continuously into opaque canvas_bg")
+
+    // Translucent mode (including deep 25% translucency) preserves matching alpha across active tab opening and canvas
+    deep_cfg := pcore.parse_config_xun(&"background_opacity_pct = 25\n")
+    app.cfg.background_opacity_pct = deep_cfg.background_opacity_pct
+    app.needs_full_redraw = true
+    app.render($&raster, $&fonts)
+    ws_alpha := pcore.clamp_i((25 * 255) / 100, 25, 255)
+    expected_alpha := (ws_alpha << 24) | (app.theme.canvas_bg & 0x00FFFFFF)
+    t_seam_px := read_raster_pixel_u32($&raster, app.tab_hit_xs[0] + 20, seam_y)
+    t_below_px := read_raster_pixel_u32($&raster, app.tab_hit_xs[0] + 20, below_y)
+    s.check(deep_cfg.background_opacity_pct == 25 && ws_alpha == 63 && t_seam_px == expected_alpha && t_below_px == expected_alpha, "deep 25% translucency accepted and preserved across lifted tab seam and canvas")
+
+    // Clicking '+' adds a tab; duplicate basenames disambiguate with parent/base; clicking 'x' closes tab
+    plus_cx := app.tab_plus_hit_x + 12
+    _ := app.handle_pointer_down(plus_cx, pcore.TITLEBAR_H + 17)
+    s.check(app.tabs.len == 2, "clicking '+' button in lifted tab strip opened second tab")
+    p0_i := app.find_pane_index(app.tabs[0].active_pane_id)
+    p1_i := app.find_pane_index(app.tabs[1].active_pane_id)
+    app.panes[p0_i].term.osc.cwd = "/tmp/a/src"
+    app.panes[p0_i].term.osc.window_title = ""
+    app.panes[p1_i].term.osc.cwd = "/tmp/b/src"
+    app.panes[p1_i].term.osc.window_title = ""
+    s.check(app.resolved_tab_title(0) == "a/src" && app.resolved_tab_title(1) == "b/src", "colliding tab basenames disambiguate with parent/base")
+    app.needs_full_redraw = true
+    app.render($&raster, $&fonts)
+    tx1 := app.tab_hit_xs[1]
+    tw1 := app.tab_hit_ws[1]
+    _ := app.handle_pointer_down(tx1 + tw1 - 14, pcore.TITLEBAR_H + 17)
+    s.check(app.tabs.len == 1, "clicking vector 'x' close hit area closed second tab")
 }
 
 fn main() {
@@ -293,6 +768,9 @@ fn main() {
     test_phase3_xush_language_engine($&suite)
     test_phase4_completion_and_zle($&suite)
     test_phase5_workspace_ux_palette_and_selection($&suite)
+    test_custom_xushrc_and_prompt($&suite)
+    test_vi_keys_decscusr_and_fg_pty_handoff($&suite)
+    test_lifted_connected_tabs($&suite)
     println("PASS: shell_pty_test.xu completed (" + str(suite.passed) + " passed, " + str(suite.failed) + " failed)")
     if suite.failed > 0 {
         <<< 1

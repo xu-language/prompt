@@ -1,0 +1,241 @@
+@prompt/shell
+
+pcore #prompt/core
+plat #prompt/platform
+#os
+#strings
+
+fn parent_dir_of(p &string) string {
+    $last := -1
+    $i := p.len - 1
+    while i >= 0 {
+        c := (*p)[i] & 255
+        if c == 47 || c == 92 {
+            last = i
+            <-
+        }
+        i -= 1
+    }
+    if last < 0 { << "" }
+    if last == 0 { << "/" }
+    << (*p)[0:last]
+}
+
+fn dir_basename(p &string) string {
+    if p.len == 0 { << "" }
+    if *p == "/" { << "/" }
+    $end := p.len
+    while end > 1 && (((*p)[end - 1] & 255) == 47 || ((*p)[end - 1] & 255) == 92) {
+        end -= 1
+    }
+    $last := -1
+    for i in 0:end {
+        c := (*p)[i] & 255
+        if c == 47 || c == 92 { last = i }
+    }
+    if last < 0 { << (*p)[0:end] }
+    << (*p)[last + 1 : end]
+}
+
+fn shorten_home_path(cwd &string, home &string) string {
+    $disp := *cwd + ""
+    if home.len > 1 && pcore.starts_with(&disp, *home + "") {
+        rest := disp[home.len : disp.len]
+        if rest.len == 0 || (rest[0] & 255) == 47 || (rest[0] & 255) == 92 {
+            disp = "~" + rest
+        }
+    }
+    << disp
+}
+
+fn read_git_branch(cwd &string) string {
+    if !plat.platform_is_hosted() || cwd.len == 0 { << "" }
+    $dir := *cwd + ""
+    for _ in 0:8 {
+        head_p := plat.plat_join_path(&dir, &".git/HEAD")
+        raw := plat.try_read(head_p, "")
+        if raw.len > 0 {
+            t := strings.trim_space(&raw)
+            if pcore.starts_with(&t, "ref: refs/heads/") && t.len > 16 {
+                << t[16 : t.len]
+            }
+            if t.len >= 7 {
+                << t[0:7]
+            }
+            << ""
+        }
+        up := parent_dir_of(&dir)
+        if up.len == 0 || up == dir { <- }
+        dir = up
+    }
+    << ""
+}
+
+fn render_prompt_template(e &ShellEnv, tmpl &string) string {
+    esc := pcore.esc()
+    $out := ""
+    $i := 0
+    while i < tmpl.len {
+        c := (*tmpl)[i] & 255
+        if c == 92 && i + 1 < tmpl.len {
+            nc := (*tmpl)[i + 1] & 255
+            if nc == 117 { // \u -> user
+                $u := e.get_var(&"USER")
+                if u.len == 0 { u = e.get_var(&"USERNAME") }
+                if u.len == 0 { u = "user" }
+                out = out + u
+                i += 2
+                ->
+            }
+            if nc == 104 { // \h -> host
+                $h := e.get_var(&"HOSTNAME")
+                if h.len == 0 { h = e.get_var(&"HOST") }
+                if h.len == 0 { h = "localhost" }
+                out = out + h
+                i += 2
+                ->
+            }
+            if nc == 119 { // \w -> ~-shortened cwd
+                home := e.get_var(&"HOME")
+                out = out + shorten_home_path(&e.cwd, &home)
+                i += 2
+                ->
+            }
+            if nc == 87 { // \W -> basename
+                out = out + dir_basename(&e.cwd)
+                i += 2
+                ->
+            }
+            if nc == 103 { // \g -> git branch
+                out = out + read_git_branch(&e.cwd)
+                i += 2
+                ->
+            }
+            if nc == 63 { // \? -> exit status glyph
+                badge := pcore.sel_s(e.last_exit == 0,
+                    esc + "[1;38;2;16;185;129m●" + esc + "[0m",
+                    esc + "[1;38;2;244;63;94m×" + esc + "[0m")
+                out = out + badge
+                i += 2
+                ->
+            }
+            if nc == 36 { // \$ -> prompt symbol
+                out = out + "❯"
+                i += 2
+                ->
+            }
+            if nc == 101 || nc == 69 { // \e -> ESC
+                out.push_byte(27)
+                i += 2
+                ->
+            }
+            if nc == 48 && i + 4 <= tmpl.len && (*tmpl)[i + 1 : i + 4] == "033" { // \033 -> ESC
+                out.push_byte(27)
+                i += 4
+                ->
+            }
+            if nc == 110 { // \n -> CRLF
+                out = out + "\r\n"
+                i += 2
+                ->
+            }
+            if nc == 92 { // \\
+                out.push_byte(92)
+                i += 2
+                ->
+            }
+            out.push_byte(nc)
+            i += 2
+            ->
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    << out
+}
+
+fn default_prompt_body(e &ShellEnv) string {
+    esc := pcore.esc()
+    badge := pcore.sel_s(e.last_exit == 0,
+        esc + "[1;38;2;16;185;129m●" + esc + "[0m",
+        esc + "[1;38;2;244;63;94m×" + esc + "[0m")
+    home := e.get_var(&"HOME")
+    disp_cwd := shorten_home_path(&e.cwd, &home)
+    << badge + " " + esc + "[1;38;2;225;29;72mxush" + esc + "[0m:" + esc + "[1;38;2;56;189;248m" + disp_cwd + esc + "[0m " + esc + "[38;2;148;163;184m❯" + esc + "[0m "
+}
+
+fn wrap_semantic_prompt(e &ShellEnv, body &string, semantic bool) string {
+    if !semantic { << *body + "" }
+    esc := pcore.esc()
+    bel := pcore.bel()
+    home := e.get_var(&"HOME")
+    disp_cwd := shorten_home_path(&e.cwd, &home)
+    << esc + "]7;file://localhost" + e.cwd + bel +
+       esc + "]0;令台 Prompt — " + disp_cwd + bel +
+       esc + "]133;A" + bel +
+       *body +
+       esc + "]133;B" + bel
+}
+
+// Render semantic OSC 7 + OSC 133;A...OSC 133;B prompt string from $PROMPT / $PS1 or default.
+pub fn (e &ShellEnv) format_prompt(semantic bool) string {
+    $tmpl := e.get_var(&"PROMPT")
+    if tmpl.len == 0 { tmpl = e.get_var(&"PS1") }
+    $body := ""
+    if tmpl.len > 0 { body = render_prompt_template(e, &tmpl) }
+    else { body = default_prompt_body(e) }
+    << wrap_semantic_prompt(e, &body, semantic)
+}
+
+// Render prompt with support for user-defined `fn xush_prompt() { ... }` without clobbering $?.
+pub fn (e $&ShellEnv) format_prompt_live(semantic bool) string {
+    fidx := e.find_func(&"xush_prompt")
+    if fidx >= 0 && e.recursion_depth < 4 {
+        saved_ec := e.last_exit
+        e.recursion_depth += 1
+        body_src := e.func_bodies[fidx] + ""
+        fres := e.eval_line(&body_src, true)
+        e.recursion_depth -= 1
+        e.last_exit = saved_ec
+        $body := fres.output
+        while body.len > 0 && ((body[body.len - 1] & 255) == 10 || (body[body.len - 1] & 255) == 13) {
+            body = body[0 : body.len - 1]
+        }
+        if body.len > 0 {
+            << wrap_semantic_prompt(e, &body, semantic)
+        }
+    }
+    << e.format_prompt(semantic)
+}
+
+// Cross-platform startup rc loader preserving stdout/OSC sequences emitted by ~/.xushrc.
+pub fn load_xush_startup_rc(e $&ShellEnv) {
+    if !plat.platform_is_hosted() { << }
+    $home := os.getenv("HOME")
+    if home.len == 0 { home = os.getenv("USERPROFILE") }
+    if home.len > 0 {
+        hush_p := plat.plat_join_path(&home, &".hushlogin")
+        sentinel_h := "__NO_HUSH__"
+        if plat.try_read(hush_p, sentinel_h + "") != sentinel_h {
+            e.show_welcome = false
+        }
+    }
+    $cands := []string{}
+    ov := strings.trim_space(&os.getenv("XUSHRC"))
+    if ov.len > 0 { cands.push(ov) }
+    if home.len > 0 { cands.push(plat.plat_join_path(&home, &".xushrc")) }
+    cfg_dir := plat.platform_data_dir()
+    if cfg_dir.len > 0 { cands.push(plat.plat_join_path(&cfg_dir, &"xushrc")) }
+
+    sentinel := "__NO_XUSHRC__"
+    for i in 0:cands.len {
+        rc_text := plat.try_read(cands[i] + "", sentinel + "")
+        if rc_text != sentinel {
+            if rc_text.len > 0 {
+                res := e.eval_line(&rc_text, true)
+                e.startup_output = res.output
+            }
+            <<
+        }
+    }
+}

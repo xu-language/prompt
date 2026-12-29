@@ -11,37 +11,86 @@ pub struct PaletteAction {
     pub hint string
 }
 
-pub fn palette_all_actions() []PaletteAction {
-    << [
-        PaletteAction{id: "split_v", label: "Split Pane Vertically (Right)", hint: "Cmd+D"},
-        PaletteAction{id: "split_h", label: "Split Pane Horizontally (Down)", hint: "Cmd+Shift+D"},
-        PaletteAction{id: "zoom_pane", label: "Toggle Active Pane Zoom / Maximize", hint: "Cmd+Shift+Enter"},
-        PaletteAction{id: "broadcast", label: "Toggle Broadcast Input to All Panes", hint: "Cmd+Shift+I"},
-        PaletteAction{id: "new_tab", label: "New Workspace Tab", hint: "Cmd+T"},
-        PaletteAction{id: "close_pane", label: "Close Active Pane or Tab", hint: "Cmd+W"},
-        PaletteAction{id: "copy_last_out", label: "Copy Last Command Output (OSC 133)", hint: "Cmd+Shift+C"},
-        PaletteAction{id: "jump_prev_mark", label: "Jump to Previous Prompt Mark", hint: "Cmd+Up"},
-        PaletteAction{id: "jump_next_mark", label: "Jump to Next Prompt Mark", hint: "Cmd+Down"},
-        PaletteAction{id: "open_prefs", label: "Open Appearance & UI Customization", hint: "Cmd+,"},
+pub fn palette_all_actions(cfg &pcore.PromptConfig) []PaletteAction {
+    is_mac := xu_target_os() == plat.PLAT_MACOS
+    k := &cfg.keys
+    $list := [
+        PaletteAction{id: "toggle_pin", label: "Toggle Always on Top (Pin Window)", hint: pcore.format_key_chord_display(k.pin, is_mac)},
+        PaletteAction{id: "toggle_magnetic_snap", label: "Toggle Magnetic Screen-Edge Snap (20px)", hint: "ui magnetic-snap"},
+        PaletteAction{id: "snap:top", label: "Snap Window: Top Visor (Quake Drop-Down)", hint: pcore.format_key_chord_display(k.visor, is_mac)},
+        PaletteAction{id: "snap:bottom", label: "Snap Window: Bottom Dock", hint: "Ctrl+Opt+Down"},
+        PaletteAction{id: "snap:left", label: "Snap Window: Left Half", hint: "Ctrl+Opt+Left"},
+        PaletteAction{id: "snap:right", label: "Snap Window: Right Half", hint: "Ctrl+Opt+Right"},
+        PaletteAction{id: "snap:center", label: "Snap Window: Center Floating", hint: "Ctrl+Opt+C"},
+        PaletteAction{id: "snap:maximize", label: "Snap Window: Maximize to Desktop", hint: "Ctrl+Opt+Enter"},
+        PaletteAction{id: "snap:restore", label: "Snap Window: Restore Floating Bounds", hint: "ui snap restore"},
+        PaletteAction{id: "split_v", label: "Split Pane Vertically (Right)", hint: pcore.format_key_chord_display(k.split_v, is_mac)},
+        PaletteAction{id: "split_h", label: "Split Pane Horizontally (Down)", hint: pcore.format_key_chord_display(k.split_h, is_mac)},
+        PaletteAction{id: "zoom_pane", label: "Toggle Active Pane Zoom / Maximize", hint: pcore.format_key_chord_display(k.zoom_pane, is_mac)},
+        PaletteAction{id: "equalize_splits", label: "Equalize All Split Pane Ratios (50/50)", hint: "ui equalize"},
+        PaletteAction{id: "swap_panes", label: "Swap Active Pane with Neighbor", hint: "layout"},
+        PaletteAction{id: "toggle_readonly", label: "Toggle Read-Only / Lock Active Pane", hint: "ui readonly"},
+        PaletteAction{id: "toggle_toolbelt", label: "Toggle Docked Toolbelt Sidebar", hint: pcore.format_key_chord_display(k.toolbelt, is_mac)},
+        PaletteAction{id: "broadcast", label: "Toggle Broadcast Input to All Panes", hint: pcore.format_key_chord_display(k.broadcast, is_mac)},
+        PaletteAction{id: "new_tab", label: "New Workspace Tab", hint: pcore.format_key_chord_display(k.new_tab, is_mac)},
+        PaletteAction{id: "duplicate_tab", label: "Duplicate Active Tab (Same Shell & CWD)", hint: "tab"},
+        PaletteAction{id: "move_tab_left", label: "Move Active Tab Left", hint: "reorder"},
+        PaletteAction{id: "move_tab_right", label: "Move Active Tab Right", hint: "reorder"},
+        PaletteAction{id: "new_tab_system", label: "New Tab: System Shell (PTY)", hint: "zsh/bash"},
+        PaletteAction{id: "new_tab_xush", label: "New Tab: Built-in xush", hint: "in-process"},
+        PaletteAction{id: "respawn_pane", label: "Respawn Active Pane with Default Shell", hint: "restart"},
+        PaletteAction{id: "hard_reset", label: "Hard Reset Active Terminal (RIS)", hint: "reset"},
+        PaletteAction{id: "export_transcript", label: "Export Full Scrollback Transcript to File", hint: "ui export"},
+        PaletteAction{id: "inject_shell_int", label: "Inject Shell Integration (OSC 133 / 7)", hint: "zsh/bash"},
+        PaletteAction{id: "paste_history_latest", label: "Paste Latest from History", hint: str(cfg.history_limit)},
+        PaletteAction{id: "next_tab", label: "Next Tab", hint: "Cmd+Shift+]"},
+        PaletteAction{id: "prev_tab", label: "Previous Tab", hint: "Cmd+Shift+["},
+        PaletteAction{id: "close_pane", label: "Close Active Pane or Tab", hint: pcore.format_key_chord_display(k.close_pane, is_mac)},
+        PaletteAction{id: "copy_last_out", label: "Copy Last Command Output (OSC 133)", hint: pcore.format_key_chord_display(k.copy_output, is_mac)},
+        PaletteAction{id: "jump_prev_mark", label: "Jump to Previous Prompt Mark", hint: pcore.format_key_chord_display(k.prev_mark, is_mac)},
+        PaletteAction{id: "jump_next_mark", label: "Jump to Next Prompt Mark", hint: pcore.format_key_chord_display(k.next_mark, is_mac)},
+        PaletteAction{id: "open_prefs", label: "Open Settings: General", hint: pcore.format_key_chord_display(k.prefs, is_mac)},
+        PaletteAction{id: "open_prefs_appearance", label: "Open Settings: Appearance", hint: "Tab 2"},
+        PaletteAction{id: "open_prefs_profiles", label: "Open Settings: Profiles", hint: "Tab 3"},
+        PaletteAction{id: "open_prefs_colors", label: "Open Settings: Colors & Hex", hint: "Tab 4"},
+        PaletteAction{id: "open_prefs_keys", label: "Open Settings: Keybindings", hint: "Tab 5"},
+        PaletteAction{id: "toggle_timestamps", label: "Toggle Command Timestamps", hint: "badges"},
+        PaletteAction{id: "save_config", label: "Save Current Settings to config.xun", hint: "ui save"},
+        PaletteAction{id: "copy_config_path", label: "Copy Active config.xun File Path", hint: "config"},
         PaletteAction{id: "chrome:full", label: "Chrome Layout: Full Title + Tab Bar", hint: "ui chrome full"},
         PaletteAction{id: "chrome:compact", label: "Chrome Layout: Compact Unified Bar", hint: "ui chrome compact"},
-        PaletteAction{id: "chrome:zen", label: "Chrome Layout: Zen Borderless Canvas", hint: "Cmd+Shift+Z"},
+        PaletteAction{id: "chrome:zen", label: "Chrome Layout: Zen Borderless Canvas", hint: pcore.format_key_chord_display(k.zen, is_mac)},
         PaletteAction{id: "tabbar:top", label: "Tab Bar Position: Top", hint: "ui tabbar top"},
         PaletteAction{id: "tabbar:bottom", label: "Tab Bar Position: Bottom", hint: "ui tabbar bottom"},
         PaletteAction{id: "tabbar:auto", label: "Tab Bar Position: Auto (2+ tabs)", hint: "ui tabbar auto"},
-        PaletteAction{id: "profile:default", label: "Apply Profile: Default", hint: "ui profile default"},
-        PaletteAction{id: "profile:coding", label: "Apply Profile: Coding", hint: "ui profile coding"},
-        PaletteAction{id: "profile:presentation", label: "Apply Profile: Presentation", hint: "ui profile presentation"},
-        PaletteAction{id: "profile:ops", label: "Apply Profile: Ops", hint: "ui profile ops"},
-        PaletteAction{id: "theme:obsidian-dark", label: "Theme: Obsidian Dark (XUOS Signature)", hint: "ui theme obsidian-dark"},
-        PaletteAction{id: "theme:paper-light", label: "Theme: Paper Light (Daylight)", hint: "ui theme paper-light"},
-        PaletteAction{id: "theme:dracula", label: "Theme: Dracula", hint: "ui theme dracula"},
-        PaletteAction{id: "theme:nord", label: "Theme: Nord", hint: "ui theme nord"},
-        PaletteAction{id: "theme:solarized-dark", label: "Theme: Solarized Dark", hint: "ui theme solarized-dark"},
-        PaletteAction{id: "theme:gruvbox-dark", label: "Theme: Gruvbox Dark", hint: "ui theme gruvbox-dark"},
-        PaletteAction{id: "reset_ui", label: "Reset Custom & Dynamic UI Overrides", hint: "ui reset"},
-        PaletteAction{id: "clear_sb", label: "Clear Display & Scrollback Buffer", hint: "Cmd+K"}
+        PaletteAction{id: "tabbar:hidden", label: "Tab Bar Position: Hidden", hint: "ui tabbar hidden"},
+        PaletteAction{id: "opacity:100", label: "Background Opacity: 100% (Solid)", hint: "ui opacity 100"},
+        PaletteAction{id: "opacity:90", label: "Background Opacity: 90%", hint: "ui opacity 90"},
+        PaletteAction{id: "opacity:80", label: "Background Opacity: 80% (Translucent)", hint: "ui opacity 80"},
+        PaletteAction{id: "opacity:50", label: "Background Opacity: 50% (Glass)", hint: "ui opacity 50"},
+        PaletteAction{id: "locale:zh-CN", label: "Language: 简体中文 (zh-CN)", hint: "ui locale zh-CN"},
+        PaletteAction{id: "locale:en-US", label: "Language: English (en-US)", hint: "ui locale en-US"},
+        PaletteAction{id: "locale:ja-JP", label: "Language: 日本語 (ja-JP)", hint: "ui locale ja-JP"},
+        PaletteAction{id: "toggle_blink", label: "Toggle Cursor Blink", hint: "ui blink"},
+        PaletteAction{id: "toggle_copy_select", label: "Toggle Copy on Select", hint: "ui copy-select"},
+        PaletteAction{id: "toggle_bell", label: "Toggle Visual Bell Pulse", hint: "ui bell"},
+        PaletteAction{id: "toggle_highlight", label: "Toggle xush Syntax Highlighting", hint: "ui highlight"},
+        PaletteAction{id: "toggle_autosuggest", label: "Toggle xush History Autosuggest", hint: "ui autosuggest"},
+        PaletteAction{id: "toggle_shell", label: "Switch Default Shell (xush / system PTY)", hint: "ui shell"},
+        PaletteAction{id: "cycle_font", label: "Cycle Monospace Font Family", hint: cfg.font_family + ""}
     ]
+    for pi in 0:cfg.profiles.len {
+        pn := cfg.profiles[pi].name + ""
+        list.push(PaletteAction{id: "profile:" + pn, label: "Apply Profile: " + pn, hint: "ui profile " + pn})
+    }
+    tnames := pcore.builtin_theme_names()
+    for ti in 0:tnames.len {
+        tn := tnames[ti] + ""
+        list.push(PaletteAction{id: "theme:" + tn, label: "Theme: " + tn, hint: "ui theme " + tn})
+    }
+    list.push(PaletteAction{id: "reset_ui", label: "Reset Custom & Dynamic UI Overrides", hint: "ui reset"})
+    list.push(PaletteAction{id: "clear_sb", label: "Clear Display & Scrollback Buffer", hint: pcore.format_key_chord_display(k.clear, is_mac)})
+    << list
 }
 
 fn fuzzy_subseq_match(query_low &string, hay_low &string) bool {
@@ -64,8 +113,8 @@ fn fuzzy_subseq_match(query_low &string, hay_low &string) bool {
     << qi == query_low.len
 }
 
-pub fn filter_palette_actions(query &string) []PaletteAction {
-    all := palette_all_actions()
+pub fn filter_palette_actions(cfg &pcore.PromptConfig, query &string) []PaletteAction {
+    all := palette_all_actions(cfg)
     if query.len == 0 { << all }
     qlow := pcore.to_lower_ascii(query)
     $exact := []PaletteAction{}
@@ -86,13 +135,77 @@ pub fn filter_palette_actions(query &string) []PaletteAction {
 }
 
 pub fn execute_palette_action(a $&PromptApp, act_id &string) {
-    if *act_id == "split_v" { _ := a.split_active_pane(true) }
+    if *act_id == "copy_sel" {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].term.grid.sel_active {
+            sel_txt := a.panes[pi].selected_text()
+            if sel_txt.len > 0 {
+                _ := plat.host_clipboard_set(&sel_txt)
+                a.show_toast("Clipboard", "Copied " + str(sel_txt.len) + " bytes")
+            }
+        }
+    } else if *act_id == "paste_clip" {
+        clip := plat.host_clipboard_get()
+        if clip.len > 0 { a.request_paste_text(&clip) }
+    } else if *act_id == "toggle_pin" {
+        a.toggle_always_on_top()
+    } else if *act_id == "toggle_magnetic_snap" {
+        a.cfg.magnetic_snap = !a.cfg.magnetic_snap
+        a.mark_config_changed()
+    } else if pcore.starts_with(act_id, "snap:") {
+        v := (*act_id)[5 : act_id.len]
+        sm := pcore.parse_snap_mode(&v)
+        if sm >= 0 { a.request_window_snap(sm) }
+    } else if *act_id == "split_v" { _ := a.split_active_pane(true) }
     else if *act_id == "split_h" { _ := a.split_active_pane(false) }
     else if *act_id == "zoom_pane" { a.toggle_pane_zoom() }
-    else if *act_id == "broadcast" {
+    else if *act_id == "equalize_splits" { a.equalize_tab_splits() }
+    else if *act_id == "swap_panes" { a.swap_active_pane() }
+    else if *act_id == "toggle_readonly" { a.toggle_active_pane_readonly() }
+    else if *act_id == "toggle_toolbelt" {
+        a.toolbelt_open = !a.toolbelt_open
+        a.needs_full_redraw = true
+    } else if *act_id == "duplicate_tab" { a.duplicate_active_tab() }
+    else if *act_id == "move_tab_left" { a.move_active_tab(-1) }
+    else if *act_id == "move_tab_right" { a.move_active_tab(1) }
+    else if *act_id == "export_transcript" { _ := a.export_active_pane_transcript() }
+    else if *act_id == "hard_reset" {
+        pi := a.active_pane_index()
+        if pi >= 0 {
+            a.panes[pi].hard_reset()
+            a.show_toast("Terminal", "Hard reset (RIS) completed")
+            a.needs_full_redraw = true
+        }
+    } else if *act_id == "broadcast" {
         a.broadcast_input = !a.broadcast_input
         a.needs_full_redraw = true
     } else if *act_id == "new_tab" { a.new_tab() }
+    else if *act_id == "new_tab_system" { a.new_tab_with_shell("system") }
+    else if *act_id == "new_tab_xush" { a.new_tab_with_shell("xush") }
+    else if *act_id == "respawn_pane" {
+        pi := a.active_pane_index()
+        if pi >= 0 {
+            a.panes[pi].respawn_shell(&a.cfg, a.active_cwd())
+            a.show_toast("Shell", "Respawned pane")
+        }
+    } else if *act_id == "inject_shell_int" {
+        pi := a.active_pane_index()
+        if pi >= 0 {
+            if a.panes[pi].inject_posix_shell_integration() {
+                a.show_toast("Shell Integration", "Injected OSC 133 / OSC 7")
+            } else {
+                a.show_toast("Shell Integration", "xush already supports OSC 133")
+            }
+        }
+    } else if *act_id == "paste_history_latest" {
+        if a.paste_history.len > 0 {
+            latest := a.paste_history[0] + ""
+            a.request_paste_text(&latest)
+        } else {
+            a.show_toast("Paste History", "History is empty")
+        }
+    } else if *act_id == "next_tab" { a.cycle_tab(1) }
+    else if *act_id == "prev_tab" { a.cycle_tab(-1) }
     else if *act_id == "close_pane" { _ := a.close_active_pane_or_tab() }
     else if *act_id == "copy_last_out" { _ := a.copy_last_command_output() }
     else if *act_id == "jump_prev_mark" {
@@ -103,7 +216,46 @@ pub fn execute_palette_action(a $&PromptApp, act_id &string) {
         if pi >= 0 && a.panes[pi].term.jump_next_mark() { a.needs_full_redraw = true }
     } else if *act_id == "open_prefs" {
         a.prefs_open = true
+        a.prefs_tab = 0
         a.needs_full_redraw = true
+    } else if *act_id == "open_prefs_appearance" {
+        a.prefs_open = true
+        a.prefs_tab = 1
+        a.needs_full_redraw = true
+    } else if *act_id == "open_prefs_profiles" {
+        a.prefs_open = true
+        a.prefs_tab = 2
+        a.needs_full_redraw = true
+    } else if *act_id == "open_prefs_colors" {
+        a.prefs_open = true
+        a.prefs_tab = 3
+        a.prefs_color_hex = pcore.format_hex_rgb(color_slot_current_rgb(&a.cfg, a.prefs_color_slot))
+        a.needs_full_redraw = true
+    } else if *act_id == "open_prefs_keys" {
+        a.prefs_open = true
+        a.prefs_tab = 4
+        a.needs_full_redraw = true
+    } else if *act_id == "toggle_timestamps" {
+        a.cfg.show_timestamps = !a.cfg.show_timestamps
+        a.mark_config_changed()
+    } else if *act_id == "save_config" {
+        _ := a.save_config_with_toast()
+    } else if *act_id == "copy_config_path" {
+        cp := plat.platform_resolved_config_path(&a.cfg)
+        _ := plat.host_clipboard_set(&cp)
+        a.show_toast("config.xun", cp)
+    } else if *act_id == "toggle_blink" { a.cfg.cursor_blink = !a.cfg.cursor_blink a.mark_config_changed() }
+    else if *act_id == "toggle_copy_select" { a.cfg.copy_on_select = !a.cfg.copy_on_select a.mark_config_changed() }
+    else if *act_id == "toggle_bell" { a.cfg.visual_bell = !a.cfg.visual_bell a.propagate_config_to_panes() }
+    else if *act_id == "toggle_highlight" { a.cfg.zle_syntax_highlight = !a.cfg.zle_syntax_highlight a.propagate_config_to_panes() }
+    else if *act_id == "toggle_autosuggest" { a.cfg.zle_autosuggest = !a.cfg.zle_autosuggest a.propagate_config_to_panes() }
+    else if *act_id == "toggle_shell" {
+        slow := pcore.to_lower_ascii(&a.cfg.shell_name)
+        a.cfg.shell_name = pcore.sel_s(slow == "xush", "system", "xush")
+        a.show_toast("Default Shell", a.cfg.shell_name + " (applies to new tabs/panes)")
+        a.mark_config_changed()
+    } else if *act_id == "cycle_font" {
+        a.cycle_font_family()
     } else if *act_id == "reset_ui" {
         a.reset_custom_ui_overrides()
     } else if *act_id == "clear_sb" {
@@ -120,17 +272,23 @@ pub fn execute_palette_action(a $&PromptApp, act_id &string) {
     } else if pcore.starts_with(act_id, "chrome:") {
         v := (*act_id)[7 : act_id.len]
         a.cfg.chrome_style = pcore.parse_chrome_style(&v)
-        a.needs_full_redraw = true
+        a.mark_config_changed()
     } else if pcore.starts_with(act_id, "tabbar:") {
         v := (*act_id)[7 : act_id.len]
         a.cfg.tab_bar_mode = pcore.parse_tab_bar_mode(&v)
-        a.needs_full_redraw = true
+        a.mark_config_changed()
+    } else if pcore.starts_with(act_id, "opacity:") {
+        v := (*act_id)[8 : act_id.len]
+        a.cfg.background_opacity_pct = pcore.clamp_i(pcore.parse_int_def(&v, 100), 10, 100)
+        a.mark_config_changed()
+    } else if pcore.starts_with(act_id, "locale:") {
+        a.set_locale_tag((*act_id)[7 : act_id.len])
     }
 }
 
 pub fn palette_modal_bounds(win_w int, win_h int, out_x $&int, out_y $&int, out_w $&int, out_h $&int) {
-    pw := pcore.min_i(540, win_w - 40)
-    ph := pcore.min_i(340, win_h - 80)
+    pw := pcore.min_i(560, win_w - 40)
+    ph := pcore.min_i(360, win_h - 80)
     *out_w = pw
     *out_h = ph
     *out_x = (win_w - pw) / 2
@@ -138,6 +296,7 @@ pub fn palette_modal_bounds(win_w int, win_h int, out_x $&int, out_y $&int, out_
 }
 
 pub fn render_command_palette(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp) {
+    raster.fill_rect_alpha(0, 0, app.width, app.height, 0x000000, 108)
     $px := 0
     $py := 0
     $pw := 0
@@ -145,25 +304,34 @@ pub fn render_command_palette(raster $&plat.SwRaster, fonts $&prend.FontContext,
     palette_modal_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
     th := &app.theme
 
-    raster.fill_rect_alpha(px + 5, py + 6, pw, ph, 0x000000, 140)
-    raster.fill_rect(px, py, pw, ph, th.elevated_bg)
-    raster.draw_border(px, py, pw, ph, th.accent_rgb)
+    raster.draw_soft_shadow(px, py, pw, ph, 10)
+    raster.fill_round_rect(px, py, pw, ph, 10, th.elevated_bg)
+    raster.draw_round_border(px, py, pw, ph, 10, th.border_rgb)
 
-    // Header & Search Box
-    raster.fill_rect(px + 1, py + 1, pw - 2, 30, th.surface_bg)
+    raster.fill_round_rect(px, py, pw, 32, 10, th.surface_bg)
+    raster.fill_rect(px, py + 22, pw, 10, th.surface_bg)
+    raster.fill_rect(px, py + 31, pw, 1, th.border_rgb)
+    _ := fonts.draw_ui_icon(raster, px + 12, py + 5, 18, 22, 13.0, ICON_TERMINAL_BOX, th.accent_rgb, 248)
     ttl := pi18n.tr(app.locale, "palette_title")
-    _ := fonts.draw_ui_text(raster, px + 14, py + 7, 12.0, th.fg_rgb, 255, true, &ttl, px + 8, py + 2, px + pw - 12, py + 29)
+    ty_ttl := fonts.ui_box_text_y(py, 32, 12.0)
+    _ := fonts.draw_ui_text(raster, px + 34, ty_ttl, 12.0, th.fg_rgb, 255, true, &ttl, px + 32, py + 2, px + pw - 38, py + 29)
+    cls_hov := rect_contains(app.hover_x, app.hover_y, px + pw - 29, py + 5, 22, 22)
+    draw_chrome_icon_btn(raster, fonts, th, px + pw - 29, py + 5, 22, 22, false, cls_hov, ICON_CLOSE, 11.0)
 
-    ib_y := py + 36
-    raster.fill_rect(px + 12, ib_y, pw - 24, 30, th.canvas_bg)
-    raster.draw_border(px + 12, ib_y, pw - 24, 30, pcore.XU_SKY)
+    items := filter_palette_actions(&app.cfg, &app.palette_query)
+    cnt_s := str(items.len) + " items"
+
+    ib_y := py + 37
+    raster.fill_round_rect(px + 12, ib_y, pw - 24, 30, 7, th.canvas_bg)
+    raster.draw_round_border(px + 12, ib_y, pw - 24, 30, 7, pcore.XU_SKY)
+    _ := fonts.draw_ui_icon(raster, px + 19, ib_y + 4, 18, 22, 12.5, ICON_SEARCH, pcore.XU_SKY, 245)
     $qdisp := app.palette_query + ""
     qcol := pcore.sel_i(qdisp.len > 0, th.fg_rgb, th.muted_rgb)
     if qdisp.len == 0 { qdisp = pi18n.tr(app.locale, "palette_hint") }
-    else { qdisp = "> " + qdisp }
-    _ := fonts.draw_ui_text(raster, px + 20, ib_y + 7, 12.0, qcol, 255, false, &qdisp, px + 16, ib_y + 2, px + pw - 18, ib_y + 28)
+    ty_q := fonts.ui_box_text_y(ib_y, 30, 12.0)
+    cnt_x := draw_keycap_badge(raster, fonts, th, px + pw - 18, ib_y, 30, &cnt_s)
+    _ := fonts.draw_ui_text(raster, px + 41, ty_q, 12.0, qcol, 255, false, &qdisp, px + 38, ib_y + 2, cnt_x - 8, ib_y + 28)
 
-    items := filter_palette_actions(&app.palette_query)
     max_vis := pcore.max_i(1, (ph - 78) / 28)
     sel := pcore.clamp_i(app.palette_sel, 0, pcore.max_i(0, items.len - 1))
     $start := 0
@@ -174,17 +342,23 @@ pub fn render_command_palette(raster $&plat.SwRaster, fonts $&prend.FontContext,
     for idx in start:end {
         ry := py + 72 + row_i * 28
         is_sel := idx == sel
-        rbg := pcore.sel_i(is_sel, th.selection_bg, th.elevated_bg)
-        raster.fill_rect(px + 12, ry, pw - 24, 26, rbg)
-        if is_sel {
-            raster.fill_rect(px + 12, ry, 3, 26, th.accent_rgb)
+        is_hov := rect_contains(app.hover_x, app.hover_y, px + 12, ry, pw - 24, 26)
+        rbg := pcore.sel_i(is_sel, th.selection_bg, pcore.sel_i(is_hov, th.surface_bg, -1))
+        if rbg >= 0 {
+            raster.fill_round_rect(px + 12, ry, pw - 24, 26, 6, rbg)
         }
+        if is_sel {
+            raster.fill_round_rect(px + 15, ry + 5, 3, 16, 1, th.accent_rgb)
+        }
+        ic := palette_action_icon(&items[idx].id)
+        draw_ui_or_vec_icon(raster, fonts, px + 22, ry + 2, 16, 22, 12.0, ic, app.cfg.always_on_top && items[idx].id == "toggle_pin", pcore.sel_i(is_sel, th.accent_rgb, th.muted_rgb), 245)
         lbl := items[idx].label
         hint := items[idx].hint
-        _ := fonts.draw_ui_text(raster, px + 22, ry + 5, 12.0, th.fg_rgb, 250, is_sel, &lbl, px + 18, ry + 1, px + pw - 140, ry + 25)
-        hw := fonts.ui_text_width(11.0, &hint)
-        hx := px + pw - 22 - hw
-        _ := fonts.draw_ui_text(raster, hx, ry + 6, 11.0, th.muted_rgb, 230, false, &hint, px + pw - 140, ry + 1, px + pw - 16, ry + 25)
+        hx_left := draw_keycap_badge(raster, fonts, th, px + pw - 18, ry, 26, &hint)
+        avail_lbl := pcore.max_i(40, hx_left - (px + 48))
+        disp_lbl := fonts.ellipsize_ui_text(11.5, &lbl, avail_lbl)
+        ty_r := fonts.ui_box_text_y(ry, 26, 11.5)
+        _ := fonts.draw_ui_text(raster, px + 42, ty_r, 11.5, th.fg_rgb, 250, is_sel, &disp_lbl, px + 40, ry + 1, hx_left - 6, ry + 25)
         row_i += 1
     }
 }
@@ -195,13 +369,18 @@ pub fn handle_palette_click(app $&PromptApp, mx int, my int) bool {
     $pw := 0
     $ph := 0
     palette_modal_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
-    if mx < px || mx >= px + pw || my < py || my >= py + ph {
+    if !rect_contains(mx, my, px, py, pw, ph) {
+        app.palette_open = false
+        app.needs_full_redraw = true
+        << true
+    }
+    if my <= py + 31 && mx >= px + pw - 32 {
         app.palette_open = false
         app.needs_full_redraw = true
         << true
     }
     if my >= py + 72 {
-        items := filter_palette_actions(&app.palette_query)
+        items := filter_palette_actions(&app.cfg, &app.palette_query)
         max_vis := pcore.max_i(1, (ph - 78) / 28)
         sel := pcore.clamp_i(app.palette_sel, 0, pcore.max_i(0, items.len - 1))
         $start := 0
@@ -220,15 +399,21 @@ pub fn handle_palette_click(app $&PromptApp, mx int, my int) bool {
 
 pub fn render_toast_banner(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp) {
     if app.toast_ticks <= 0 || app.toast_body.len == 0 { << }
-    tw := pcore.min_i(360, app.width - 32)
-    th_h := 52
+    tw := pcore.min_i(380, app.width - 32)
+    th_h := 54
     tx := app.width - tw - 16
-    ty := app.chrome_top_height() + 12
+    $ty := app.chrome_top_height() + pcore.sel_i(app.search_open, 48, 12)
+    if app.snap_menu_open {
+        ty = pcore.max_i(ty, pcore.TITLEBAR_H + 220)
+    }
     th := &app.theme
-    raster.fill_rect_alpha(tx + 3, ty + 4, tw, th_h, 0x000000, 120)
-    raster.fill_rect(tx, ty, tw, th_h, th.elevated_bg)
-    raster.draw_border(tx, ty, tw, th_h, th.accent_rgb)
-    raster.fill_rect(tx, ty, 4, th_h, th.accent_rgb)
-    _ := fonts.draw_ui_text(raster, tx + 12, ty + 7, 11.5, th.accent_rgb, 255, true, &app.toast_title, tx + 8, ty + 2, tx + tw - 8, ty + 24)
-    _ := fonts.draw_ui_text(raster, tx + 12, ty + 26, 11.5, th.fg_rgb, 245, false, &app.toast_body, tx + 8, ty + 22, tx + tw - 8, ty + th_h - 2)
+    raster.draw_soft_shadow(tx, ty, tw, th_h, 8)
+    raster.fill_round_rect(tx, ty, tw, th_h, 8, th.elevated_bg)
+    raster.draw_round_border(tx, ty, tw, th_h, 8, th.border_rgb)
+    raster.fill_round_rect(tx + 6, ty + 11, 3, th_h - 22, 1, th.accent_rgb)
+    _ := fonts.draw_ui_icon(raster, tx + 14, ty + 7, 16, 18, 12.5, ICON_INFO_CIRCLE, th.accent_rgb, 248)
+    _ := fonts.draw_ui_text(raster, tx + 34, ty + 8, 11.5, th.accent_rgb, 255, true, &app.toast_title, tx + 32, ty + 2, tx + tw - 28, ty + 26)
+    _ := fonts.draw_ui_icon(raster, tx + tw - 24, ty + 7, 16, 16, 10.5, ICON_CLOSE, th.muted_rgb, 220)
+    disp_b := fonts.ellipsize_ui_text(11.0, &app.toast_body, tw - 30)
+    _ := fonts.draw_ui_text(raster, tx + 15, ty + 28, 11.0, th.fg_rgb, 245, false, &disp_b, tx + 12, ty + 24, tx + tw - 10, ty + th_h - 4)
 }

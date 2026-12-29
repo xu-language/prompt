@@ -1,0 +1,111 @@
+@prompt/platform
+$hosted !wasi
+
+pcore #prompt/core
+
+fn hd_abs(v int) int {
+    if v < 0 { << -v }
+    << v
+}
+
+pub fn host_desktop_set_always_on_top(h $&HostDesktopWindow, on bool) {
+    h.always_on_top = on
+    if h.active {
+        _ := host_native_set_always_on_top(on)
+    }
+}
+
+pub fn host_desktop_set_magnetic_snap(h $&HostDesktopWindow, on bool) {
+    h.magnetic_snap = on
+}
+
+pub fn host_desktop_apply_snap(h $&HostDesktopWindow, mode int, pref_w int, pref_h int) pcore.WindowRect {
+    if !h.active {
+        << pcore.WindowRect{x: 0, y: 0, w: pref_w, h: pref_h}
+    }
+    $cur_win := pcore.WindowRect{x: 0, y: 0, w: 0, h: 0}
+    $vis := pcore.WindowRect{x: 0, y: 0, w: 0, h: 0}
+    $mx := 0
+    $my := 0
+    $bottom_up := false
+    if !host_native_query_geometry($&cur_win, $&vis, $&mx, $&my, $&bottom_up) {
+        if mode == pcore.SNAP_NONE {
+            host_desktop_resize(h, pref_w, pref_h)
+            << pcore.WindowRect{x: 0, y: 0, w: pref_w, h: pref_h}
+        }
+        << pcore.WindowRect{x: 0, y: 0, w: fb_w(), h: fb_h()}
+    }
+
+    $target := pcore.WindowRect{x: cur_win.x, y: cur_win.y, w: cur_win.w, h: cur_win.h}
+    if mode == pcore.SNAP_NONE {
+        if h.saved_float_rect.w >= 480 && h.saved_float_rect.h >= 320 {
+            target = h.saved_float_rect
+        } else {
+            target = pcore.compute_snap_rect(pcore.SNAP_CENTER, vis, pref_w, pref_h, bottom_up)
+        }
+        h.is_snapped = false
+    } else if mode == pcore.SNAP_CENTER {
+        $fw := pref_w
+        $fh := pref_h
+        if h.is_snapped && h.saved_float_rect.w >= 480 && h.saved_float_rect.h >= 320 {
+            fw = h.saved_float_rect.w
+            fh = h.saved_float_rect.h
+        } else if !h.is_snapped && cur_win.w >= 480 && cur_win.h >= 320 {
+            fw = cur_win.w
+            fh = cur_win.h
+        }
+        target = pcore.compute_snap_rect(pcore.SNAP_CENTER, vis, fw, fh, bottom_up)
+        h.is_snapped = false
+    } else {
+        if !h.is_snapped && cur_win.w > 0 && cur_win.h > 0 {
+            h.saved_float_rect = cur_win
+        }
+        target = pcore.compute_snap_rect(mode, vis, pref_w, pref_h, bottom_up)
+        h.is_snapped = true
+    }
+
+    _ := host_native_set_window_rect(target)
+    set_fb_size(target.w, target.h)
+    set_fb_dpr(host_desktop_pixel_scale(h))
+    h.rgba_valid = false
+    << target
+}
+
+fn hd_poll_post_drag_snap(h $&HostDesktopWindow, out_evs $&string) {
+    if !h.drag_snap_pending { << }
+    if host_native_mouse_left_down() { << }
+    h.drag_snap_pending = false
+
+    $cur_win := pcore.WindowRect{x: 0, y: 0, w: 0, h: 0}
+    $vis := pcore.WindowRect{x: 0, y: 0, w: 0, h: 0}
+    $mx := 0
+    $my := 0
+    $bottom_up := false
+    if !host_native_query_geometry($&cur_win, $&vis, $&mx, $&my, $&bottom_up) { << }
+
+    moved := hd_abs(cur_win.x - h.pre_drag_rect.x) > 2 || hd_abs(cur_win.y - h.pre_drag_rect.y) > 2
+    if !moved { << }
+
+    if h.magnetic_snap {
+        if mx <= vis.x + 2 {
+            _ := host_desktop_apply_snap(h, pcore.SNAP_LEFT, cur_win.w, cur_win.h)
+            hd_push_ev(out_evs, 11, 0, 0, pcore.SNAP_LEFT)
+            hd_push_ev(out_evs, 8, 0, 0, 0)
+            <<
+        }
+        if mx >= vis.x + vis.w - 3 {
+            _ := host_desktop_apply_snap(h, pcore.SNAP_RIGHT, cur_win.w, cur_win.h)
+            hd_push_ev(out_evs, 11, 0, 0, pcore.SNAP_RIGHT)
+            hd_push_ev(out_evs, 8, 0, 0, 0)
+            <<
+        }
+        aligned := pcore.compute_magnetic_align_rect(cur_win, vis, pcore.MAGNETIC_SNAP_PX)
+        if aligned.x != cur_win.x || aligned.y != cur_win.y {
+            _ := host_native_set_window_rect(aligned)
+        }
+    }
+    if h.is_snapped {
+        h.is_snapped = false
+        hd_push_ev(out_evs, 11, 0, 0, pcore.SNAP_NONE)
+    }
+}

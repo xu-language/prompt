@@ -1,6 +1,30 @@
 @prompt/platform
 $windows
 
+pcore #prompt/core
+#ffi
+
+extern "C" {
+    fn pw_get_active_win(fp c_ptr) c_ptr = dynamic
+    fn pw_set_win_pos(fp c_ptr, hwnd c_ptr, after c_ptr, x c_int, y c_int, cx c_int, cy c_int, flags u32) i32 = dynamic
+    fn pw_get_win_rect(fp c_ptr, hwnd c_ptr, rect c_ptr) i32 = dynamic
+    fn pw_sys_param_info(fp c_ptr, act u32, param u32, out_ptr c_ptr, ini u32) i32 = dynamic
+    fn pw_get_cursor_pos(fp c_ptr, pt c_ptr) i32 = dynamic
+    fn pw_get_async_key(fp c_ptr, vk c_int) i16 = dynamic
+    fn pw_get_win_long(fp c_ptr, hwnd c_ptr, idx c_int) i64 = dynamic
+}
+
+fn pw_read_i32(p c_ptr, off int) int {
+    unsafe {
+        $v := int(ffi.read_u8(p, off)) |
+              (int(ffi.read_u8(p, off + 1)) << 8) |
+              (int(ffi.read_u8(p, off + 2)) << 16) |
+              (int(ffi.read_u8(p, off + 3)) << 24)
+        if (v & 0x80000000) != 0 { v = v - 0x100000000 }
+        << v
+    }
+}
+
 fn fb_zerocopy_map() u64 { << u64(0) }
 
 fn fb_zerocopy_present(y0 int, y1 int) bool {
@@ -42,4 +66,120 @@ pub fn bootstrap_native_send(msg &string) bool {
 pub fn vfs_native_read_vmo(path &string) string {
     _ := path
     << ""
+}
+
+pub fn host_native_configure_window(w_px int, h_px int) {
+    _ := w_px
+    _ := h_px
+}
+
+pub fn host_native_begin_window_drag() {}
+
+pub fn host_native_sync_window_opacity(opaque bool) {
+    _ := opaque
+}
+
+pub fn host_native_set_always_on_top(on bool) bool {
+    unsafe {
+        u32d := ffi.dlopen(&"user32.dll")
+        if ffi.is_null(u32d) { << false }
+        p_act := ffi.dlsym(u32d, &"GetActiveWindow")
+        p_pos := ffi.dlsym(u32d, &"SetWindowPos")
+        if ffi.is_null(p_act) || ffi.is_null(p_pos) { << false }
+        hwnd := pw_get_active_win(p_act)
+        if ffi.is_null(hwnd) { << false }
+        after := c_ptr(pcore.sel_i(on, -1, -2))
+        // SWP_NOMOVE (0x2) | SWP_NOSIZE (0x1) | SWP_NOACTIVATE (0x10)
+        << pw_set_win_pos(p_pos, hwnd, after, i32(0), i32(0), i32(0), i32(0), u32(0x0013)) != i32(0)
+    }
+}
+
+pub fn host_native_window_level() int {
+    unsafe {
+        u32d := ffi.dlopen(&"user32.dll")
+        if ffi.is_null(u32d) { << 0 }
+        p_act := ffi.dlsym(u32d, &"GetActiveWindow")
+        p_gwl := ffi.dlsym(u32d, &"GetWindowLongPtrW")
+        if ffi.is_null(p_act) || ffi.is_null(p_gwl) { << 0 }
+        hwnd := pw_get_active_win(p_act)
+        if ffi.is_null(hwnd) { << 0 }
+        // GWL_EXSTYLE (-20), WS_EX_TOPMOST (0x00000008)
+        ex := pw_get_win_long(p_gwl, hwnd, i32(-20))
+        if (ex & i64(8)) != i64(0) { << 3 }
+    }
+    << 0
+}
+
+pub fn host_native_mouse_left_down() bool {
+    unsafe {
+        u32d := ffi.dlopen(&"user32.dll")
+        if ffi.is_null(u32d) { << false }
+        p_key := ffi.dlsym(u32d, &"GetAsyncKeyState")
+        if ffi.is_null(p_key) { << false }
+        st := pw_get_async_key(p_key, i32(1))
+        << (int(st) & 0x8000) != 0
+    }
+}
+
+pub fn host_native_query_geometry(out_win $&pcore.WindowRect, out_vis $&pcore.WindowRect, out_mx $&int, out_my $&int, out_bottom_up $&bool) bool {
+    unsafe {
+        u32d := ffi.dlopen(&"user32.dll")
+        if ffi.is_null(u32d) { << false }
+        p_act := ffi.dlsym(u32d, &"GetActiveWindow")
+        p_wr := ffi.dlsym(u32d, &"GetWindowRect")
+        p_spi := ffi.dlsym(u32d, &"SystemParametersInfoW")
+        p_cp := ffi.dlsym(u32d, &"GetCursorPos")
+        if ffi.is_null(p_act) || ffi.is_null(p_wr) || ffi.is_null(p_spi) { << false }
+        hwnd := pw_get_active_win(p_act)
+        if ffi.is_null(hwnd) { << false }
+        buf := ffi.calloc(32)
+        if ffi.is_null(buf) { << false }
+        ok1 := pw_get_win_rect(p_wr, hwnd, buf) != i32(0)
+        // SPI_GETWORKAREA = 0x0030
+        ok2 := pw_sys_param_info(p_spi, u32(0x0030), u32(0), ffi.offset(buf, 16), u32(0)) != i32(0)
+        $ok := false
+        if ok1 && ok2 {
+            wx := pw_read_i32(buf, 0)
+            wy := pw_read_i32(buf, 4)
+            wr := pw_read_i32(buf, 8)
+            wb := pw_read_i32(buf, 12)
+            vx := pw_read_i32(buf, 16)
+            vy := pw_read_i32(buf, 20)
+            vr := pw_read_i32(buf, 24)
+            vb := pw_read_i32(buf, 28)
+            out_win.x = wx
+            out_win.y = wy
+            out_win.w = wr - wx
+            out_win.h = wb - wy
+            out_vis.x = vx
+            out_vis.y = vy
+            out_vis.w = vr - vx
+            out_vis.h = vb - vy
+            *out_bottom_up = false
+            if !ffi.is_null(p_cp) {
+                if pw_get_cursor_pos(p_cp, buf) != i32(0) {
+                    *out_mx = pw_read_i32(buf, 0)
+                    *out_my = pw_read_i32(buf, 4)
+                }
+            }
+            ok = out_vis.w > 0 && out_vis.h > 0
+        }
+        ffi.free(buf)
+        << ok
+    }
+}
+
+pub fn host_native_set_window_rect(r pcore.WindowRect) bool {
+    if r.w <= 0 || r.h <= 0 { << false }
+    unsafe {
+        u32d := ffi.dlopen(&"user32.dll")
+        if ffi.is_null(u32d) { << false }
+        p_act := ffi.dlsym(u32d, &"GetActiveWindow")
+        p_pos := ffi.dlsym(u32d, &"SetWindowPos")
+        if ffi.is_null(p_act) || ffi.is_null(p_pos) { << false }
+        hwnd := pw_get_active_win(p_act)
+        if ffi.is_null(hwnd) { << false }
+        // SWP_NOZORDER (0x4) | SWP_NOACTIVATE (0x10)
+        << pw_set_win_pos(p_pos, hwnd, ffi.null(), i32(r.x), i32(r.y), i32(r.w), i32(r.h), u32(0x0014)) != i32(0)
+    }
 }

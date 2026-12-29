@@ -1,0 +1,528 @@
+@prompt/core
+
+#strings
+
+// Modifier + key chord representation for customizable workspace keybindings.
+pub struct KeyChord {
+    pub mods int
+    pub key int
+}
+
+pub struct KeyBindings {
+    pub palette KeyChord
+    pub prefs KeyChord
+    pub search KeyChord
+    pub new_tab KeyChord
+    pub cycle_theme KeyChord
+    pub split_v KeyChord
+    pub split_h KeyChord
+    pub close_pane KeyChord
+    pub zoom_pane KeyChord
+    pub broadcast KeyChord
+    pub next_pane KeyChord
+    pub prev_pane KeyChord
+    pub zen KeyChord
+    pub clear KeyChord
+    pub copy KeyChord
+    pub copy_output KeyChord
+    pub paste KeyChord
+    pub prev_mark KeyChord
+    pub next_mark KeyChord
+    pub font_inc KeyChord
+    pub font_dec KeyChord
+    pub font_reset KeyChord
+    pub toolbelt KeyChord
+    pub quit KeyChord
+    pub pin KeyChord
+    pub visor KeyChord
+}
+
+pub fn chord_eq(a KeyChord, b KeyChord) bool {
+    << a.mods == b.mods && a.key == b.key
+}
+
+pub fn keybindings_default() KeyBindings {
+    cs := MOD_CMD | MOD_SHIFT
+    << KeyBindings{
+        palette: KeyChord{mods: cs, key: 112},      // Cmd+Shift+P
+        prefs: KeyChord{mods: MOD_CMD, key: 44},    // Cmd+,
+        search: KeyChord{mods: MOD_CMD, key: 102},  // Cmd+F
+        new_tab: KeyChord{mods: MOD_CMD, key: 116}, // Cmd+T
+        cycle_theme: KeyChord{mods: cs, key: 116},  // Cmd+Shift+T
+        split_v: KeyChord{mods: MOD_CMD, key: 100}, // Cmd+D
+        split_h: KeyChord{mods: cs, key: 100},      // Cmd+Shift+D
+        close_pane: KeyChord{mods: MOD_CMD, key: 119}, // Cmd+W
+        zoom_pane: KeyChord{mods: cs, key: 13},     // Cmd+Shift+Enter
+        broadcast: KeyChord{mods: cs, key: 105},    // Cmd+Shift+I
+        next_pane: KeyChord{mods: MOD_CMD, key: 93}, // Cmd+]
+        prev_pane: KeyChord{mods: MOD_CMD, key: 91}, // Cmd+[
+        zen: KeyChord{mods: cs, key: 122},          // Cmd+Shift+Z
+        clear: KeyChord{mods: MOD_CMD, key: 107},   // Cmd+K
+        copy: KeyChord{mods: MOD_CMD, key: 99},     // Cmd+C
+        copy_output: KeyChord{mods: cs, key: 99},   // Cmd+Shift+C
+        paste: KeyChord{mods: MOD_CMD, key: 118},   // Cmd+V
+        prev_mark: KeyChord{mods: MOD_CMD, key: KEY_UP},   // Cmd+Up
+        next_mark: KeyChord{mods: MOD_CMD, key: KEY_DOWN}, // Cmd+Down
+        font_inc: KeyChord{mods: MOD_CMD, key: 61},  // Cmd+=
+        font_dec: KeyChord{mods: MOD_CMD, key: 45},  // Cmd+-
+        font_reset: KeyChord{mods: MOD_CMD, key: 48}, // Cmd+0
+        toolbelt: KeyChord{mods: cs, key: 98},       // Cmd+Shift+B
+        quit: KeyChord{mods: MOD_CMD, key: 113},    // Cmd+Q
+        pin: KeyChord{mods: cs, key: 97},           // Cmd+Shift+A
+        visor: KeyChord{mods: cs, key: 117}         // Cmd+Shift+U
+    }
+}
+
+fn parse_key_name(name &string) int {
+    low := to_lower_ascii(name)
+    if low.len == 0 { << 0 }
+    if low.len == 1 {
+        c := low[0] & 255
+        if c == 43 { << 61 } // '+' -> '='
+        << c
+    }
+    if low == "enter" || low == "return" { << 13 }
+    if low == "tab" { << 9 }
+    if low == "space" { << 32 }
+    if low == "backspace" || low == "bs" { << 8 }
+    if low == "esc" || low == "escape" { << 27 }
+    if low == "up" { << KEY_UP }
+    if low == "down" { << KEY_DOWN }
+    if low == "left" { << KEY_LEFT }
+    if low == "right" { << KEY_RIGHT }
+    if low == "home" { << KEY_HOME }
+    if low == "end" { << KEY_END }
+    if low == "pgup" || low == "pageup" || low == "page_up" { << KEY_PGUP }
+    if low == "pgdn" || low == "pagedown" || low == "page_down" { << KEY_PGDN }
+    if low == "del" || low == "delete" { << KEY_DEL }
+    if low == "ins" || low == "insert" { << KEY_INS }
+    if low.len >= 2 && (low[0] & 255) == 102 {
+        ftail := low[1:low.len]
+        fn_num := parse_int_def(&ftail, -1)
+        if fn_num >= 1 && fn_num <= 12 { << KEY_F1 + (fn_num - 1) }
+    }
+    if low == "comma" { << 44 }
+    if low == "period" || low == "dot" { << 46 }
+    if low == "minus" { << 45 }
+    if low == "equal" || low == "equals" || low == "plus" { << 61 }
+    if low == "slash" { << 47 }
+    if low == "lbracket" { << 91 }
+    if low == "rbracket" { << 93 }
+    << 0
+}
+
+fn format_key_name(key int, upper bool) string {
+    if key == 13 { << sel_s(upper, "Enter", "enter") }
+    if key == 9 { << sel_s(upper, "Tab", "tab") }
+    if key == 32 { << sel_s(upper, "Space", "space") }
+    if key == 8 { << sel_s(upper, "Backspace", "backspace") }
+    if key == 27 { << sel_s(upper, "Esc", "esc") }
+    if key == KEY_UP { << sel_s(upper, "Up", "up") }
+    if key == KEY_DOWN { << sel_s(upper, "Down", "down") }
+    if key == KEY_LEFT { << sel_s(upper, "Left", "left") }
+    if key == KEY_RIGHT { << sel_s(upper, "Right", "right") }
+    if key == KEY_HOME { << sel_s(upper, "Home", "home") }
+    if key == KEY_END { << sel_s(upper, "End", "end") }
+    if key == KEY_PGUP { << sel_s(upper, "PgUp", "pgup") }
+    if key == KEY_PGDN { << sel_s(upper, "PgDn", "pgdn") }
+    if key == KEY_DEL { << sel_s(upper, "Del", "del") }
+    if key == KEY_INS { << sel_s(upper, "Ins", "ins") }
+    if key >= KEY_F1 && key <= KEY_F12 {
+        fn_num := (key - KEY_F1) + 1
+        << sel_s(upper, "F", "f") + str(fn_num)
+    }
+    $s := ""
+    if upper && key >= 97 && key <= 122 {
+        s.push_byte(key - 32)
+        << s
+    }
+    if key >= 32 && key <= 126 {
+        s.push_byte(key)
+        << s
+    }
+    << ""
+}
+
+// Parse either a legacy single-char key (e.g. "t", ",") or a full chord (e.g. "cmd+shift+p", "cmd++", "ctrl+alt+enter").
+pub fn parse_key_chord(spec &string, default_mods int, fallback KeyChord) KeyChord {
+    trimmed := strings.trim_space(spec)
+    low := to_lower_ascii(&trimmed)
+    if low.len == 0 { << fallback }
+    if low.len == 1 {
+        k := parse_key_name(&low)
+        if k == 0 { << fallback }
+        << KeyChord{mods: default_mods, key: k}
+    }
+    if index_of_byte(&low, 43, 0) < 0 {
+        k := parse_key_name(&low)
+        if k == 0 { << fallback }
+        << KeyChord{mods: default_mods, key: k}
+    }
+
+    // Split on '+' while preserving a trailing '+' key (e.g. "cmd++" -> ["cmd", "+"])
+    $parts := []string{}
+    $start := 0
+    $i := 0
+    while i < low.len {
+        if (low[i] & 255) == 43 {
+            if i == low.len - 1 && i > 0 && (low[i - 1] & 255) == 43 {
+                parts.push("+")
+                start = low.len
+                <-
+            }
+            if i > start {
+                seg := low[start:i]
+                parts.push(strings.trim_space(&seg))
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < low.len {
+        seg := low[start:low.len]
+        parts.push(strings.trim_space(&seg))
+    }
+    if parts.len == 0 { << fallback }
+
+    $mods := 0
+    $key_tok := parts[parts.len - 1]
+    $last_is_mod := false
+    if key_tok == "cmd" || key_tok == "meta" || key_tok == "super" || key_tok == "ctrl" || key_tok == "control" || key_tok == "alt" || key_tok == "opt" || key_tok == "option" || key_tok == "shift" {
+        last_is_mod = true
+    }
+    if last_is_mod { << fallback }
+
+    for pi in 0:(parts.len - 1) {
+        tk := parts[pi]
+        if tk == "cmd" || tk == "meta" || tk == "super" { mods = mods | MOD_CMD }
+        else if tk == "ctrl" || tk == "control" { mods = mods | MOD_CTRL }
+        else if tk == "alt" || tk == "opt" || tk == "option" { mods = mods | MOD_ALT }
+        else if tk == "shift" { mods = mods | MOD_SHIFT }
+        else if tk.len > 0 { << fallback }
+    }
+    k := parse_key_name(&key_tok)
+    if k == 0 { << fallback }
+    if mods == 0 { mods = default_mods }
+    << KeyChord{mods: mods, key: k}
+}
+
+pub fn format_key_chord_config(c KeyChord) string {
+    $out := ""
+    if (c.mods & MOD_CMD) != 0 { out = out + "cmd+" }
+    if (c.mods & MOD_CTRL) != 0 { out = out + "ctrl+" }
+    if (c.mods & MOD_ALT) != 0 { out = out + "alt+" }
+    if (c.mods & MOD_SHIFT) != 0 { out = out + "shift+" }
+    << out + format_key_name(c.key, false)
+}
+
+pub fn format_key_chord_display(c KeyChord, is_macos bool) string {
+    $eff := c.mods
+    $out := ""
+    if (eff & MOD_CMD) != 0 {
+        if is_macos {
+            out = out + "Cmd+"
+        } else {
+            out = out + "Ctrl+"
+            if (eff & MOD_SHIFT) == 0 { out = out + "Shift+" }
+            eff = bit_clear(eff, MOD_CTRL | MOD_SHIFT)
+        }
+    }
+    if (eff & MOD_CTRL) != 0 { out = out + "Ctrl+" }
+    if (eff & MOD_ALT) != 0 { out = out + sel_s(is_macos, "Opt+", "Alt+") }
+    if (eff & MOD_SHIFT) != 0 { out = out + "Shift+" }
+    << out + format_key_name(c.key, true)
+}
+
+pub fn chord_matches(c KeyChord, key int, mods int, is_macos bool) bool {
+    if c.key == 0 { << false }
+    $klow := sel_i(key >= 65 && key <= 90, key + 32, key)
+    if klow == 43 { klow = 61 } // '+' normalized to '='
+    if klow != c.key { << false }
+    actual := mods & 15
+    want := c.mods & 15
+    if is_macos {
+        << actual == want
+    }
+    if actual == want { << true }
+    if (want & MOD_CMD) != 0 {
+        alt_mods := bit_clear(want, MOD_CMD) | MOD_CTRL | MOD_SHIFT
+        if actual == alt_mods { << true }
+    }
+    << false
+}
+
+pub fn apply_keybind_config_kv(keys $&KeyBindings, key &string, val &string) bool {
+    if !starts_with(key, "keybind_") { << false }
+    cs := MOD_CMD | MOD_SHIFT
+    if *key == "keybind_palette" {
+        keys.palette = parse_key_chord(val, cs, keys.palette)
+        << true
+    }
+    if *key == "keybind_prefs" {
+        keys.prefs = parse_key_chord(val, MOD_CMD, keys.prefs)
+        << true
+    }
+    if *key == "keybind_search" {
+        keys.search = parse_key_chord(val, MOD_CMD, keys.search)
+        << true
+    }
+    if *key == "keybind_new_tab" {
+        keys.new_tab = parse_key_chord(val, MOD_CMD, keys.new_tab)
+        << true
+    }
+    if *key == "keybind_theme" {
+        keys.cycle_theme = parse_key_chord(val, cs, keys.cycle_theme)
+        << true
+    }
+    if *key == "keybind_split" || *key == "keybind_split_v" {
+        keys.split_v = parse_key_chord(val, MOD_CMD, keys.split_v)
+        << true
+    }
+    if *key == "keybind_split_h" {
+        keys.split_h = parse_key_chord(val, cs, keys.split_h)
+        << true
+    }
+    if *key == "keybind_close_pane" {
+        keys.close_pane = parse_key_chord(val, MOD_CMD, keys.close_pane)
+        << true
+    }
+    if *key == "keybind_zoom_pane" {
+        keys.zoom_pane = parse_key_chord(val, cs, keys.zoom_pane)
+        << true
+    }
+    if *key == "keybind_broadcast" {
+        keys.broadcast = parse_key_chord(val, cs, keys.broadcast)
+        << true
+    }
+    if *key == "keybind_next_pane" {
+        keys.next_pane = parse_key_chord(val, MOD_CMD, keys.next_pane)
+        << true
+    }
+    if *key == "keybind_prev_pane" {
+        keys.prev_pane = parse_key_chord(val, MOD_CMD, keys.prev_pane)
+        << true
+    }
+    if *key == "keybind_zen" {
+        keys.zen = parse_key_chord(val, cs, keys.zen)
+        << true
+    }
+    if *key == "keybind_clear" {
+        keys.clear = parse_key_chord(val, MOD_CMD, keys.clear)
+        << true
+    }
+    if *key == "keybind_copy" {
+        keys.copy = parse_key_chord(val, MOD_CMD, keys.copy)
+        << true
+    }
+    if *key == "keybind_copy_output" {
+        keys.copy_output = parse_key_chord(val, cs, keys.copy_output)
+        << true
+    }
+    if *key == "keybind_paste" {
+        keys.paste = parse_key_chord(val, MOD_CMD, keys.paste)
+        << true
+    }
+    if *key == "keybind_prev_mark" {
+        keys.prev_mark = parse_key_chord(val, MOD_CMD, keys.prev_mark)
+        << true
+    }
+    if *key == "keybind_next_mark" {
+        keys.next_mark = parse_key_chord(val, MOD_CMD, keys.next_mark)
+        << true
+    }
+    if *key == "keybind_font_inc" {
+        keys.font_inc = parse_key_chord(val, MOD_CMD, keys.font_inc)
+        << true
+    }
+    if *key == "keybind_font_dec" {
+        keys.font_dec = parse_key_chord(val, MOD_CMD, keys.font_dec)
+        << true
+    }
+    if *key == "keybind_font_reset" {
+        keys.font_reset = parse_key_chord(val, MOD_CMD, keys.font_reset)
+        << true
+    }
+    if *key == "keybind_toolbelt" {
+        keys.toolbelt = parse_key_chord(val, cs, keys.toolbelt)
+        << true
+    }
+    if *key == "keybind_quit" {
+        keys.quit = parse_key_chord(val, MOD_CMD, keys.quit)
+        << true
+    }
+    if *key == "keybind_pin" {
+        keys.pin = parse_key_chord(val, cs, keys.pin)
+        << true
+    }
+    if *key == "keybind_visor" {
+        keys.visor = parse_key_chord(val, cs, keys.visor)
+        << true
+    }
+    << false
+}
+
+fn push_kb_line(dst $&string, name string, cur KeyChord, def KeyChord) {
+    if !chord_eq(cur, def) {
+        *dst = *dst + name + " = \"" + format_key_chord_config(cur) + "\"\n"
+    }
+}
+
+pub fn serialize_nondefault_keybinds(keys &KeyBindings) string {
+    def := keybindings_default()
+    $o := ""
+    push_kb_line($&o, "keybind_palette", keys.palette, def.palette)
+    push_kb_line($&o, "keybind_prefs", keys.prefs, def.prefs)
+    push_kb_line($&o, "keybind_search", keys.search, def.search)
+    push_kb_line($&o, "keybind_new_tab", keys.new_tab, def.new_tab)
+    push_kb_line($&o, "keybind_theme", keys.cycle_theme, def.cycle_theme)
+    push_kb_line($&o, "keybind_split", keys.split_v, def.split_v)
+    push_kb_line($&o, "keybind_split_h", keys.split_h, def.split_h)
+    push_kb_line($&o, "keybind_close_pane", keys.close_pane, def.close_pane)
+    push_kb_line($&o, "keybind_zoom_pane", keys.zoom_pane, def.zoom_pane)
+    push_kb_line($&o, "keybind_broadcast", keys.broadcast, def.broadcast)
+    push_kb_line($&o, "keybind_next_pane", keys.next_pane, def.next_pane)
+    push_kb_line($&o, "keybind_prev_pane", keys.prev_pane, def.prev_pane)
+    push_kb_line($&o, "keybind_zen", keys.zen, def.zen)
+    push_kb_line($&o, "keybind_clear", keys.clear, def.clear)
+    push_kb_line($&o, "keybind_copy", keys.copy, def.copy)
+    push_kb_line($&o, "keybind_copy_output", keys.copy_output, def.copy_output)
+    push_kb_line($&o, "keybind_paste", keys.paste, def.paste)
+    push_kb_line($&o, "keybind_prev_mark", keys.prev_mark, def.prev_mark)
+    push_kb_line($&o, "keybind_next_mark", keys.next_mark, def.next_mark)
+    push_kb_line($&o, "keybind_font_inc", keys.font_inc, def.font_inc)
+    push_kb_line($&o, "keybind_font_dec", keys.font_dec, def.font_dec)
+    push_kb_line($&o, "keybind_font_reset", keys.font_reset, def.font_reset)
+    push_kb_line($&o, "keybind_toolbelt", keys.toolbelt, def.toolbelt)
+    push_kb_line($&o, "keybind_quit", keys.quit, def.quit)
+    push_kb_line($&o, "keybind_pin", keys.pin, def.pin)
+    push_kb_line($&o, "keybind_visor", keys.visor, def.visor)
+    << o
+}
+
+pub fn keybind_slot_count() int { << 26 }
+
+pub fn keybind_slot_id(idx int) string {
+    if idx == 0 { << "palette" }
+    if idx == 1 { << "prefs" }
+    if idx == 2 { << "search" }
+    if idx == 3 { << "new_tab" }
+    if idx == 4 { << "theme" }
+    if idx == 5 { << "split_v" }
+    if idx == 6 { << "split_h" }
+    if idx == 7 { << "close_pane" }
+    if idx == 8 { << "zoom_pane" }
+    if idx == 9 { << "broadcast" }
+    if idx == 10 { << "next_pane" }
+    if idx == 11 { << "prev_pane" }
+    if idx == 12 { << "zen" }
+    if idx == 13 { << "clear" }
+    if idx == 14 { << "copy" }
+    if idx == 15 { << "copy_output" }
+    if idx == 16 { << "paste" }
+    if idx == 17 { << "prev_mark" }
+    if idx == 18 { << "next_mark" }
+    if idx == 19 { << "font_inc" }
+    if idx == 20 { << "font_dec" }
+    if idx == 21 { << "font_reset" }
+    if idx == 22 { << "toolbelt" }
+    if idx == 23 { << "quit" }
+    if idx == 24 { << "pin" }
+    << "visor"
+}
+
+pub fn keybind_slot_title(idx int) string {
+    if idx == 0 { << "Command Palette" }
+    if idx == 1 { << "Settings" }
+    if idx == 2 { << "Find / Search" }
+    if idx == 3 { << "New Tab" }
+    if idx == 4 { << "Cycle Theme" }
+    if idx == 5 { << "Split Vertically" }
+    if idx == 6 { << "Split Horizontally" }
+    if idx == 7 { << "Close Pane" }
+    if idx == 8 { << "Toggle Pane Zoom" }
+    if idx == 9 { << "Broadcast Input" }
+    if idx == 10 { << "Next Pane" }
+    if idx == 11 { << "Previous Pane" }
+    if idx == 12 { << "Toggle Zen Mode" }
+    if idx == 13 { << "Clear Scrollback" }
+    if idx == 14 { << "Copy Selection" }
+    if idx == 15 { << "Copy Last Output" }
+    if idx == 16 { << "Paste Clipboard" }
+    if idx == 17 { << "Prev Command Mark" }
+    if idx == 18 { << "Next Command Mark" }
+    if idx == 19 { << "Increase Font Size" }
+    if idx == 20 { << "Decrease Font Size" }
+    if idx == 21 { << "Reset Font Size" }
+    if idx == 22 { << "Toggle Toolbelt" }
+    if idx == 23 { << "Quit Prompt" }
+    if idx == 24 { << "Toggle Always on Top (Pin)" }
+    << "Toggle Top Visor (Quake)"
+}
+
+pub fn keybind_slot_get(keys &KeyBindings, idx int) KeyChord {
+    if idx == 0 { << keys.palette }
+    if idx == 1 { << keys.prefs }
+    if idx == 2 { << keys.search }
+    if idx == 3 { << keys.new_tab }
+    if idx == 4 { << keys.cycle_theme }
+    if idx == 5 { << keys.split_v }
+    if idx == 6 { << keys.split_h }
+    if idx == 7 { << keys.close_pane }
+    if idx == 8 { << keys.zoom_pane }
+    if idx == 9 { << keys.broadcast }
+    if idx == 10 { << keys.next_pane }
+    if idx == 11 { << keys.prev_pane }
+    if idx == 12 { << keys.zen }
+    if idx == 13 { << keys.clear }
+    if idx == 14 { << keys.copy }
+    if idx == 15 { << keys.copy_output }
+    if idx == 16 { << keys.paste }
+    if idx == 17 { << keys.prev_mark }
+    if idx == 18 { << keys.next_mark }
+    if idx == 19 { << keys.font_inc }
+    if idx == 20 { << keys.font_dec }
+    if idx == 21 { << keys.font_reset }
+    if idx == 22 { << keys.toolbelt }
+    if idx == 23 { << keys.quit }
+    if idx == 24 { << keys.pin }
+    << keys.visor
+}
+
+pub fn keybind_slot_set(keys $&KeyBindings, idx int, c KeyChord) {
+    if idx == 0 { keys.palette = c }
+    else if idx == 1 { keys.prefs = c }
+    else if idx == 2 { keys.search = c }
+    else if idx == 3 { keys.new_tab = c }
+    else if idx == 4 { keys.cycle_theme = c }
+    else if idx == 5 { keys.split_v = c }
+    else if idx == 6 { keys.split_h = c }
+    else if idx == 7 { keys.close_pane = c }
+    else if idx == 8 { keys.zoom_pane = c }
+    else if idx == 9 { keys.broadcast = c }
+    else if idx == 10 { keys.next_pane = c }
+    else if idx == 11 { keys.prev_pane = c }
+    else if idx == 12 { keys.zen = c }
+    else if idx == 13 { keys.clear = c }
+    else if idx == 14 { keys.copy = c }
+    else if idx == 15 { keys.copy_output = c }
+    else if idx == 16 { keys.paste = c }
+    else if idx == 17 { keys.prev_mark = c }
+    else if idx == 18 { keys.next_mark = c }
+    else if idx == 19 { keys.font_inc = c }
+    else if idx == 20 { keys.font_dec = c }
+    else if idx == 21 { keys.font_reset = c }
+    else if idx == 22 { keys.toolbelt = c }
+    else if idx == 23 { keys.quit = c }
+    else if idx == 24 { keys.pin = c }
+    else if idx == 25 { keys.visor = c }
+}
+
+pub fn keybinds_use_bare_alt(keys &KeyBindings) bool {
+    for i in 0:keybind_slot_count() {
+        c := keybind_slot_get(keys, i)
+        if c.key != 0 && (c.mods & MOD_ALT) != 0 && (c.mods & (MOD_CMD | MOD_CTRL)) == 0 {
+            << true
+        }
+    }
+    << false
+}

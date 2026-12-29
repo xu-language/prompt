@@ -1,0 +1,516 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+prend #prompt/render
+#math
+#ui/draw
+#ui/widgets
+
+fn color_slot_label(slot int) string {
+    if slot == 0 { << "BG" }
+    if slot == 1 { << "FG" }
+    if slot == 2 { << "Cursor" }
+    if slot == 3 { << "Select" }
+    if slot == 4 { << "Accent" }
+    << "ANSI " + str(slot - 5)
+}
+
+pub fn color_slot_current_rgb(cfg &pcore.PromptConfig, slot int) int {
+    base := pcore.theme_by_name(&cfg.theme_name)
+    if slot == 0 { << pcore.sel_i(cfg.custom_bg >= 0, cfg.custom_bg, base.canvas_bg) }
+    if slot == 1 { << pcore.sel_i(cfg.custom_fg >= 0, cfg.custom_fg, base.fg_rgb) }
+    if slot == 2 { << pcore.sel_i(cfg.custom_cursor >= 0, cfg.custom_cursor, base.cursor_rgb) }
+    if slot == 3 { << pcore.sel_i(cfg.custom_selection >= 0, cfg.custom_selection, base.selection_bg) }
+    if slot == 4 { << pcore.sel_i(cfg.custom_accent >= 0, cfg.custom_accent, base.accent_rgb) }
+    ai := slot - 5
+    if ai >= 0 && ai < 16 {
+        << pcore.sel_i(cfg.custom_ansi[ai] >= 0, cfg.custom_ansi[ai], base.ansi16[ai])
+    }
+    << base.accent_rgb
+}
+
+pub fn color_slot_set_rgb(cfg $&pcore.PromptConfig, slot int, rgb int) {
+    if slot == 0 { cfg.custom_bg = rgb }
+    else if slot == 1 { cfg.custom_fg = rgb }
+    else if slot == 2 { cfg.custom_cursor = rgb }
+    else if slot == 3 { cfg.custom_selection = rgb }
+    else if slot == 4 { cfg.custom_accent = rgb }
+    else if slot >= 5 && slot < 21 {
+        ai := slot - 5
+        cfg.custom_ansi[ai] = rgb
+    }
+}
+
+pub fn apply_hex_to_selected_slot(app $&PromptApp) bool {
+    $rgb := -1
+    if !pcore.parse_hex_rgb(&app.prefs_color_hex, $&rgb) {
+        app.show_toast("Color", "Invalid hex (use #RRGGBB)")
+        << false
+    }
+    color_slot_set_rgb($&app.cfg, app.prefs_color_slot, rgb)
+    app.prefs_color_hex = pcore.format_hex_rgb(rgb)
+    app.prefs_color_editing = false
+    app.propagate_config_to_panes()
+    << true
+}
+
+fn theme_idx_by_name(name &string) int {
+    names := pcore.builtin_theme_names()
+    low := pcore.to_lower_ascii(name)
+    for i in 0:names.len {
+        if names[i] == low { << i }
+    }
+    << 0
+}
+
+pub fn prefs_build_tab2(s $&widgets.Screen, h $&PrefsWidgetHost, app &PromptApp, pw int) {
+    th := &app.theme
+    loc := app.locale
+    g := h.grp_tab2
+    fw := f64(pw)
+
+    $pnames := []string{}
+    for i in 0:app.cfg.profiles.len {
+        pnames.push(app.cfg.profiles[i].name + "")
+    }
+    sel := pcore.clamp_i(app.prefs_prof_sel, 0, pcore.max_i(0, pnames.len - 1))
+    h.lst_profiles = w_list(s, &pnames, sel)
+    w_place(s, h.lst_profiles, g, 20.0, 94.0, 224.0, 346.0)
+
+    h.btn_prof_new = w_vbtn(s, draw.ICON_PLUS, pi18n.tr(loc, "btn_new"))
+    s.set_button_variant(h.btn_prof_new, widgets.BUTTON_SECONDARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_prof_new, g, 20.0, 452.0, 108.0, 32.0)
+
+    h.btn_prof_del = w_vbtn(s, draw.ICON_TRASH, pi18n.tr(loc, "btn_delete"))
+    s.set_button_variant(h.btn_prof_del, widgets.BUTTON_DANGER) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_prof_del, g, 136.0, 452.0, 108.0, 32.0)
+
+    rx := 258.0
+    rw := fw - 278.0
+    rcard := w_card(s)
+    prend.patch_group_card(s, rcard, th)
+    w_place(s, rcard, g, rx, 94.0, rw, 390.0)
+
+    h.lbl_prof_name = w_label(s, g, "default", 15.0, false, 700, th.fg_rgb, 0.0, rx + 18.0, 106.0, 260.0, 28.0)
+    h.bdg_prof_active = w_badge(s, pi18n.tr3(loc, "当前生效", "適用中", "Active"))
+    prend.patch_badge_accent(s, h.bdg_prof_active, th, true)
+    w_place(s, h.bdg_prof_active, g, rx + rw - 122.0, 108.0, 104.0, 24.0)
+
+    dv := w_divider(s)
+    prend.patch_hairline_divider(s, dv, th)
+    w_place(s, dv, g, rx + 18.0, 142.0, rw - 36.0, 2.0)
+
+    kv_lbls := ["Theme", "Chrome", "Font Size", "Line H", "Padding", "Opacity", "Cursor", "Shell"]
+    $kv_ids := []int{}
+    for ki in 0:8 {
+        col := ki % 2
+        row := ki / 2
+        kx := rx + 18.0 + f64(col) * ((rw - 36.0) * 0.5)
+        ky := 152.0 + f64(row) * 26.0
+        _ := w_label(s, g, kv_lbls[ki], 11.5, true, 500, th.muted_rgb, 0.0, kx, ky, 78.0, 22.0)
+        vid := w_label(s, g, "-", 12.0, false, 600, th.fg_rgb, 0.0, kx + 80.0, ky, 134.0, 22.0)
+        kv_ids.push(vid)
+    }
+    h.lbl_prof_kv = kv_ids
+
+    dv2 := w_divider(s)
+    prend.patch_hairline_divider(s, dv2, th)
+    w_place(s, dv2, g, rx + 18.0, 266.0, rw - 36.0, 2.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "主题", "テーマ", "Theme"), 12.0, true, 500, th.muted_rgb, 0.0, rx + 18.0, 282.0, 68.0, 30.0)
+    tlabels := ["Obsidian", "Paper", "Dracula", "Nord", "Solarized", "Gruvbox", "Tokyo Night", "Catppuccin"]
+    h.sel_prof_theme = w_select(s, &tlabels, 0)
+    w_place(s, h.sel_prof_theme, g, rx + 88.0, 282.0, 174.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "框架", "構成", "Chrome"), 12.0, true, 500, th.muted_rgb, 0.0, rx + 276.0, 282.0, 48.0, 30.0)
+    chr_opts := [pi18n.tr3(loc, "完整", "標準", "Full"), pi18n.tr3(loc, "紧凑", "小", "Comp"), pi18n.tr3(loc, "专注", "集中", "Zen")]
+    h.seg_prof_chrome = w_segmented(s, &chr_opts, 0)
+    w_place(s, h.seg_prof_chrome, g, rx + 326.0, 282.0, rw - 344.0, 30.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "字号", "サイズ", "Font"), 12.0, true, 500, th.muted_rgb, 0.0, rx + 18.0, 326.0, 68.0, 32.0)
+    h.st_prof_font = w_stepper(s, 10.0, 36.0, 1.0, 14.0)
+    w_place(s, h.st_prof_font, g, rx + 88.0, 326.0, 128.0, 32.0)
+
+    h.btn_prof_sync = w_vbtn(s, draw.ICON_REFRESH, pi18n.tr3(loc, "同步当前 Shell", "シェル同期", "Sync Shell"))
+    s.set_button_variant(h.btn_prof_sync, widgets.BUTTON_SECONDARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_prof_sync, g, rx + 232.0, 326.0, rw - 250.0, 32.0)
+
+    _ := w_label(s, g, pi18n.tr3(loc, "光标", "カーソル", "Cursor"), 12.0, true, 500, th.muted_rgb, 0.0, rx + 18.0, 372.0, 68.0, 30.0)
+    cur_opts := [pi18n.tr3(loc, "块状", "ブロック", "Block"), pi18n.tr3(loc, "竖线", "バー", "Bar"), pi18n.tr3(loc, "下划线", "下線", "Under")]
+    h.seg_prof_cursor = w_segmented(s, &cur_opts, 0)
+    w_place(s, h.seg_prof_cursor, g, rx + 88.0, 372.0, rw - 106.0, 30.0)
+
+    h.btn_prof_apply = w_vbtn(s, draw.ICON_CHECK, pi18n.tr3(loc, "应用此预设", "プロファイル適用", "Apply Profile"))
+    s.set_button_variant(h.btn_prof_apply, widgets.BUTTON_PRIMARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_prof_apply, g, rx + 18.0, 434.0, rw - 36.0, 34.0)
+}
+
+pub fn prefs_build_tab3(s $&widgets.Screen, h $&PrefsWidgetHost, app &PromptApp, pw int) {
+    th := &app.theme
+    loc := app.locale
+    g := h.grp_tab3
+    fw := f64(pw)
+    iw := fw - 40.0
+
+    _ := w_label(s, g, pi18n.tr(loc, "lbl_theme") + " (8)", 11.5, true, 600, th.muted_rgb, 0.0, 20.0, 92.0, 320.0, 18.0)
+    tlabels := ["Obsidian", "Paper", "Dracula", "Nord", "Solarized", "Gruvbox", "Tokyo Night", "Catppuccin"]
+    tw := (iw - 24.0) / 4.0
+    $tb_ids := []int{}
+    for i in 0:8 {
+        col := i % 4
+        row := i / 4
+        bid := w_btn(s, tlabels[i])
+        w_place(s, bid, g, 20.0 + f64(col) * (tw + 8.0), 114.0 + f64(row) * 36.0, tw, 30.0)
+        tb_ids.push(bid)
+    }
+    h.btn_themes = tb_ids
+
+    _ := w_label(s, g, pi18n.tr(loc, "lbl_core_colors"), 11.5, true, 600, th.muted_rgb, 0.0, 20.0, 192.0, 320.0, 18.0)
+    cw5 := (iw - 32.0) / 5.0
+    $cs_ids := []int{}
+    for si in 0:5 {
+        bid := w_btn(s, color_slot_label(si))
+        w_place(s, bid, g, 20.0 + f64(si) * (cw5 + 8.0), 214.0, cw5, 34.0)
+        cs_ids.push(bid)
+    }
+    h.btn_core_slots = cs_ids
+
+    _ := w_label(s, g, pi18n.tr(loc, "lbl_ansi_colors"), 11.5, true, 600, th.muted_rgb, 0.0, 20.0, 258.0, 320.0, 18.0)
+    aw := (iw - 56.0) / 8.0
+    $as_ids := []int{}
+    for ai in 0:16 {
+        col := ai % 8
+        row := ai / 8
+        bid := w_btn(s, str(ai))
+        w_place(s, bid, g, 20.0 + f64(col) * (aw + 8.0), 280.0 + f64(row) * 40.0, aw, 32.0)
+        as_ids.push(bid)
+    }
+    h.btn_ansi_slots = as_ids
+
+    chex := w_card(s)
+    prend.patch_group_card(s, chex, th)
+    w_place(s, chex, g, 20.0, 376.0, iw, 108.0)
+
+    h.lbl_hex_hdr = w_label(s, g, pi18n.tr(loc, "lbl_hex_editor"), 11.5, true, 600, th.muted_rgb, 0.0, 36.0, 390.0, iw - 32.0, 20.0)
+    h.btn_hex_preview = w_btn(s, "")
+    w_place(s, h.btn_hex_preview, g, 36.0, 424.0, 38.0, 32.0)
+
+    h.inp_hex = w_input(s, app.prefs_color_hex + "")
+    w_place(s, h.inp_hex, g, 84.0, 424.0, 188.0, 32.0)
+
+    h.btn_hex_apply = w_vbtn(s, draw.ICON_CHECK, pi18n.tr3(loc, "应用色值", "HEX 適用", "Apply Hex"))
+    s.set_button_variant(h.btn_hex_apply, widgets.BUTTON_PRIMARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_hex_apply, g, 284.0, 424.0, 124.0, 32.0)
+
+    h.btn_hex_reset_slot = w_vbtn(s, draw.ICON_REFRESH, pi18n.tr3(loc, "重置色槽", "スロット初期化", "Reset Slot"))
+    s.set_button_variant(h.btn_hex_reset_slot, widgets.BUTTON_SECONDARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_hex_reset_slot, g, 418.0, 424.0, 142.0, 32.0)
+
+    h.btn_hex_reset_all = w_vbtn(s, draw.ICON_TRASH, pi18n.tr3(loc, "全部重置", "すべて初期化", "Reset All"))
+    s.set_button_variant(h.btn_hex_reset_all, widgets.BUTTON_OUTLINE) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_hex_reset_all, g, 570.0, 424.0, 152.0, 32.0)
+}
+
+pub fn prefs_build_tab4(s $&widgets.Screen, h $&PrefsWidgetHost, app &PromptApp, pw int) {
+    th := &app.theme
+    loc := app.locale
+    g := h.grp_tab4
+    fw := f64(pw)
+    iw := fw - 40.0
+
+    pg_opts := [
+        pi18n.tr3(loc, "第 1 页", "1/4", "Page 1"),
+        pi18n.tr3(loc, "第 2 页", "2/4", "Page 2"),
+        pi18n.tr3(loc, "第 3 页", "3/4", "Page 3"),
+        pi18n.tr3(loc, "第 4 页", "4/4", "Page 4")
+    ]
+    h.seg_key_page = w_segmented(s, &pg_opts, pcore.clamp_i(app.prefs_key_page, 0, 3))
+    w_place(s, h.seg_key_page, g, 20.0, 94.0, 360.0, 32.0)
+
+    h.btn_keys_reset = w_vbtn(s, draw.ICON_REFRESH, pi18n.tr(loc, "btn_reset_keys"))
+    s.set_button_variant(h.btn_keys_reset, widgets.BUTTON_SECONDARY) >>> (e) {
+        _ := e.msg()
+        <<
+    }
+    w_place(s, h.btn_keys_reset, g, fw - 166.0, 94.0, 146.0, 32.0)
+
+    $kl_ids := []int{}
+    $kb_ids := []int{}
+    for ri in 0:7 {
+        ry := 138.0 + f64(ri) * 49.0
+        rcard := w_card(s)
+        prend.patch_group_card(s, rcard, th)
+        w_place(s, rcard, g, 20.0, ry, iw, 42.0)
+        lid := w_label(s, g, "", 12.5, false, 500, th.fg_rgb, 0.0, 36.0, ry + 6.0, iw - 246.0, 30.0)
+        bid := w_vbtn(s, draw.ICON_KEY, "")
+        w_place(s, bid, g, fw - 236.0, ry + 6.0, 200.0, 30.0)
+        kl_ids.push(lid)
+        kb_ids.push(bid)
+    }
+    h.lbl_key_rows = kl_ids
+    h.btn_key_rows = kb_ids
+}
+
+pub fn prefs_sync_tabs234(app $&PromptApp, th &pcore.TermTheme) {
+    tab := app.prefs_tab
+    loc := app.locale
+    s := $&app.prefs_ui.screen
+    if tab == 2 {
+        n := app.cfg.profiles.len
+        sel := pcore.clamp_i(app.prefs_prof_sel, 0, pcore.max_i(0, n - 1))
+        w_set_sel(s, app.prefs_ui.lst_profiles, sel)
+        if sel < n {
+            p := &app.cfg.profiles[sel]
+            is_act := p.name == app.cfg.active_profile
+            w_set_enabled(s, app.prefs_ui.btn_prof_del, p.name != "default")
+            w_set_text(s, app.prefs_ui.lbl_prof_name, p.name + "")
+            w_set_text(s, app.prefs_ui.bdg_prof_active, pcore.sel_s(is_act, pi18n.tr3(loc, "当前生效", "適用中", "Active"), pi18n.tr3(loc, "未激活", "待機中", "Inactive")))
+            prend.patch_badge_accent(s, app.prefs_ui.bdg_prof_active, th, is_act)
+            op_v := pcore.sel_s(p.background_opacity_pct >= 10, str(p.background_opacity_pct) + "%", "inherit")
+            sh_v := pcore.sel_s(p.shell_name.len > 0, p.shell_name + "", "inherit")
+            vals := [
+                p.theme_name + "", pcore.chrome_style_name(p.chrome_style),
+                str(p.font_size) + " px", str(p.line_height_pct) + "%",
+                str(p.window_padding_x) + " × " + str(p.window_padding_y),
+                op_v, pcore.cursor_shape_name(p.cursor_shape), sh_v
+            ]
+            for ki in 0:8 {
+                if ki < app.prefs_ui.lbl_prof_kv.len {
+                    w_set_text(s, app.prefs_ui.lbl_prof_kv[ki], vals[ki])
+                }
+            }
+            w_set_sel(s, app.prefs_ui.sel_prof_theme, theme_idx_by_name(&p.theme_name))
+            w_set_sel(s, app.prefs_ui.seg_prof_chrome, p.chrome_style)
+            w_set_num(s, app.prefs_ui.st_prof_font, f64(p.font_size))
+            w_set_sel(s, app.prefs_ui.seg_prof_cursor, p.cursor_shape)
+        }
+    } else if tab == 3 {
+        tnames := pcore.builtin_theme_names()
+        for i in 0:app.prefs_ui.btn_themes.len {
+            act := i < tnames.len && app.cfg.theme_name == tnames[i]
+            w_set_sel_btn(s, app.prefs_ui.btn_themes[i], act)
+        }
+        for si in 0:app.prefs_ui.btn_core_slots.len {
+            rgb := color_slot_current_rgb(&app.cfg, si)
+            bid := app.prefs_ui.btn_core_slots[si]
+            w_set_text(s, bid, color_slot_label(si) + " " + pcore.format_hex_rgb(rgb))
+            prend.patch_swatch_btn(s, bid, rgb, app.prefs_color_slot == si, th)
+            w_set_sel_btn(s, bid, app.prefs_color_slot == si)
+        }
+        for ai in 0:app.prefs_ui.btn_ansi_slots.len {
+            rgb := color_slot_current_rgb(&app.cfg, 5 + ai)
+            bid := app.prefs_ui.btn_ansi_slots[ai]
+            prend.patch_swatch_btn(s, bid, rgb, app.prefs_color_slot == 5 + ai, th)
+            w_set_sel_btn(s, bid, app.prefs_color_slot == 5 + ai)
+        }
+        sel_rgb := color_slot_current_rgb(&app.cfg, app.prefs_color_slot)
+        w_set_text(s, app.prefs_ui.lbl_hex_hdr, pi18n.tr(loc, "lbl_hex_editor") + "  ·  " + color_slot_label(app.prefs_color_slot))
+        prend.patch_swatch_btn(s, app.prefs_ui.btn_hex_preview, sel_rgb, false, th)
+        $hx := app.prefs_color_hex + ""
+        if hx.len == 0 { hx = pcore.format_hex_rgb(sel_rgb) }
+        w_set_val(s, app.prefs_ui.inp_hex, hx)
+    } else if tab == 4 {
+        is_mac := xu_target_os() == plat.PLAT_MACOS
+        total := pcore.keybind_slot_count()
+        pg := pcore.clamp_i(app.prefs_key_page, 0, 3)
+        w_set_sel(s, app.prefs_ui.seg_key_page, pg)
+        for ri in 0:7 {
+            idx := pg * 7 + ri
+            has_row := idx < total
+            lid := app.prefs_ui.lbl_key_rows[ri]
+            bid := app.prefs_ui.btn_key_rows[ri]
+            w_set_vis(s, lid, has_row)
+            w_set_vis(s, bid, has_row)
+            if has_row {
+                rec := app.prefs_key_recording == idx
+                w_set_text(s, lid, pcore.keybind_slot_title(idx))
+                $chord_s := pcore.format_key_chord_display(pcore.keybind_slot_get(&app.cfg.keys, idx), is_mac)
+                if rec { chord_s = pi18n.tr(loc, "lbl_press_key") }
+                w_set_text(s, bid, chord_s)
+                w_set_sel_btn(s, bid, rec)
+            }
+        }
+    }
+}
+
+pub fn prefs_handle_action_tabs234(app $&PromptApp, act &widgets.Action) bool {
+    id := act.id
+    kind := act.kind
+    n := app.cfg.profiles.len
+    sel := pcore.clamp_i(app.prefs_prof_sel, 0, pcore.max_i(0, n - 1))
+
+    if id == app.prefs_ui.lst_profiles && kind == widgets.ACTION_CHANGE {
+        idx := pcore.clamp_i(int(math.round(act.value)), 0, pcore.max_i(0, n - 1))
+        app.prefs_prof_sel = idx
+        app.needs_full_redraw = true
+        << true
+    }
+    if id == app.prefs_ui.btn_prof_new && kind == widgets.ACTION_ACTIVATE {
+        base := "custom"
+        created := pcore.create_profile_from_current($&app.cfg, &base)
+        app.prefs_prof_sel = pcore.max_i(0, app.cfg.profiles.len - 1)
+        app.show_toast("Profile Created", created)
+        app.mark_config_changed()
+        << true
+    }
+    if id == app.prefs_ui.btn_prof_del && kind == widgets.ACTION_ACTIVATE && sel < n {
+        nm := app.cfg.profiles[sel].name + ""
+        if pcore.delete_profile_by_name($&app.cfg, &nm) {
+            app.prefs_prof_sel = pcore.clamp_i(app.prefs_prof_sel, 0, pcore.max_i(0, app.cfg.profiles.len - 1))
+            app.propagate_config_to_panes()
+            app.show_toast("Profile Deleted", nm)
+        }
+        << true
+    }
+    if id == app.prefs_ui.sel_prof_theme && kind == widgets.ACTION_CHANGE && sel < n {
+        tnames := pcore.builtin_theme_names()
+        ti := pcore.clamp_i(int(math.round(act.value)), 0, tnames.len - 1)
+        app.cfg.profiles[sel].theme_name = tnames[ti] + ""
+        if app.cfg.profiles[sel].name == app.cfg.active_profile {
+            nm := app.cfg.profiles[sel].name + ""
+            _ := app.apply_profile(nm)
+        }
+        app.mark_config_changed()
+        << true
+    }
+    if id == app.prefs_ui.seg_prof_chrome && kind == widgets.ACTION_CHANGE && sel < n {
+        app.cfg.profiles[sel].chrome_style = pcore.clamp_i(int(math.round(act.value)), 0, 2)
+        if app.cfg.profiles[sel].name == app.cfg.active_profile {
+            nm := app.cfg.profiles[sel].name + ""
+            _ := app.apply_profile(nm)
+        }
+        app.mark_config_changed()
+        << true
+    }
+    if id == app.prefs_ui.st_prof_font && kind == widgets.ACTION_CHANGE && sel < n {
+        app.cfg.profiles[sel].font_size = pcore.clamp_i(int(math.round(act.value)), 10, 36)
+        if app.cfg.profiles[sel].name == app.cfg.active_profile {
+            nm := app.cfg.profiles[sel].name + ""
+            _ := app.apply_profile(nm)
+        }
+        app.mark_config_changed()
+        << true
+    }
+    if id == app.prefs_ui.seg_prof_cursor && kind == widgets.ACTION_CHANGE && sel < n {
+        app.cfg.profiles[sel].cursor_shape = pcore.clamp_i(int(math.round(act.value)), 0, 2)
+        if app.cfg.profiles[sel].name == app.cfg.active_profile {
+            nm := app.cfg.profiles[sel].name + ""
+            _ := app.apply_profile(nm)
+        }
+        app.mark_config_changed()
+        << true
+    }
+    if id == app.prefs_ui.btn_prof_sync && kind == widgets.ACTION_ACTIVATE && sel < n {
+        app.cfg.profiles[sel].shell_name = app.cfg.shell_name + ""
+        app.cfg.profiles[sel].background_opacity_pct = app.cfg.background_opacity_pct
+        app.mark_config_changed()
+        app.show_toast("Profile", "Synced shell & opacity into " + app.cfg.profiles[sel].name)
+        << true
+    }
+    if id == app.prefs_ui.btn_prof_apply && kind == widgets.ACTION_ACTIVATE && sel < n {
+        nm := app.cfg.profiles[sel].name + ""
+        _ := app.apply_profile(nm + "")
+        app.show_toast("Profile Applied", nm)
+        << true
+    }
+
+    for i in 0:app.prefs_ui.btn_themes.len {
+        if id == app.prefs_ui.btn_themes[i] && kind == widgets.ACTION_ACTIVATE {
+            tnames := pcore.builtin_theme_names()
+            if i < tnames.len {
+                app.set_theme_by_name(tnames[i])
+                app.prefs_color_hex = pcore.format_hex_rgb(color_slot_current_rgb(&app.cfg, app.prefs_color_slot))
+            }
+            << true
+        }
+    }
+    for si in 0:app.prefs_ui.btn_core_slots.len {
+        if id == app.prefs_ui.btn_core_slots[si] && kind == widgets.ACTION_ACTIVATE {
+            app.prefs_color_slot = si
+            app.prefs_color_hex = pcore.format_hex_rgb(color_slot_current_rgb(&app.cfg, si))
+            app.prefs_color_editing = true
+            app.needs_full_redraw = true
+            << true
+        }
+    }
+    for ai in 0:app.prefs_ui.btn_ansi_slots.len {
+        if id == app.prefs_ui.btn_ansi_slots[ai] && kind == widgets.ACTION_ACTIVATE {
+            app.prefs_color_slot = 5 + ai
+            app.prefs_color_hex = pcore.format_hex_rgb(color_slot_current_rgb(&app.cfg, 5 + ai))
+            app.prefs_color_editing = true
+            app.needs_full_redraw = true
+            << true
+        }
+    }
+    if id == app.prefs_ui.inp_hex && (kind == widgets.ACTION_SUBMIT || kind == widgets.ACTION_CHANGE) {
+        app.prefs_color_editing = true
+        if kind == widgets.ACTION_SUBMIT {
+            if apply_hex_to_selected_slot(app) { app.mark_config_changed() }
+        }
+        << true
+    }
+    if id == app.prefs_ui.btn_hex_apply && kind == widgets.ACTION_ACTIVATE {
+        if apply_hex_to_selected_slot(app) { app.mark_config_changed() }
+        << true
+    }
+    if id == app.prefs_ui.btn_hex_reset_slot && kind == widgets.ACTION_ACTIVATE {
+        color_slot_set_rgb($&app.cfg, app.prefs_color_slot, -1)
+        app.prefs_color_hex = pcore.format_hex_rgb(color_slot_current_rgb(&app.cfg, app.prefs_color_slot))
+        app.propagate_config_to_panes()
+        << true
+    }
+    if id == app.prefs_ui.btn_hex_reset_all && kind == widgets.ACTION_ACTIVATE {
+        app.reset_custom_ui_overrides()
+        app.prefs_color_hex = pcore.format_hex_rgb(color_slot_current_rgb(&app.cfg, app.prefs_color_slot))
+        << true
+    }
+
+    if id == app.prefs_ui.seg_key_page && kind == widgets.ACTION_CHANGE {
+        app.prefs_key_page = pcore.clamp_i(int(math.round(act.value)), 0, 3)
+        app.prefs_key_recording = -1
+        app.needs_full_redraw = true
+        << true
+    }
+    if id == app.prefs_ui.btn_keys_reset && kind == widgets.ACTION_ACTIVATE {
+        app.cfg.keys = pcore.keybindings_default()
+        app.prefs_key_recording = -1
+        app.show_toast("Keys", "Reset all shortcuts to defaults")
+        app.mark_config_changed()
+        << true
+    }
+    for ri in 0:app.prefs_ui.btn_key_rows.len {
+        if id == app.prefs_ui.btn_key_rows[ri] && kind == widgets.ACTION_ACTIVATE {
+            idx := pcore.clamp_i(app.prefs_key_page, 0, 3) * 7 + ri
+            if idx < pcore.keybind_slot_count() {
+                if app.prefs_key_recording == idx { app.prefs_key_recording = -1 }
+                else { app.prefs_key_recording = idx }
+                app.needs_full_redraw = true
+            }
+            << true
+        }
+    }
+    << false
+}

@@ -194,6 +194,13 @@ fn (t $&Terminal) dispatch_csi(final_b int) {
         }
         <<
     }
+    if t.priv_prefix == 0 && t.intermediates == " " && final_b == 113 {
+        ps := t.csi_param_raw(0, 0)
+        if ps <= 2 { t.grid.cursor_shape = pcore.CURSOR_BLOCK }
+        else if ps <= 4 { t.grid.cursor_shape = pcore.CURSOR_UNDERLINE }
+        else if ps <= 6 { t.grid.cursor_shape = pcore.CURSOR_BAR }
+        <<
+    }
     if t.priv_prefix != 0 || t.intermediates.len > 0 { << }
 
     if final_b == 65 {

@@ -22,6 +22,16 @@ pub struct HostDesktopWindow {
     pub pending_text []string
     pub last_title string
     pub last_focused bool
+    pub last_key_mods int
+    pub last_opacity_state int
+    pub option_as_meta bool
+    pub allow_alt_chords bool
+    pub always_on_top bool
+    pub magnetic_snap bool
+    pub is_snapped bool
+    pub drag_snap_pending bool
+    pub saved_float_rect pcore.WindowRect
+    pub pre_drag_rect pcore.WindowRect
     pub gpu HostGpuPresenter
 }
 
@@ -134,8 +144,61 @@ pub fn host_desktop_window_empty() HostDesktopWindow {
         pending_text: []string{},
         last_title: "",
         last_focused: true,
+        last_key_mods: 0,
+        last_opacity_state: 0,
+        option_as_meta: true,
+        allow_alt_chords: false,
+        always_on_top: false,
+        magnetic_snap: true,
+        is_snapped: false,
+        drag_snap_pending: false,
+        saved_float_rect: pcore.WindowRect{x: 0, y: 0, w: 0, h: 0},
+        pre_drag_rect: pcore.WindowRect{x: 0, y: 0, w: 0, h: 0},
         gpu: host_gpu_presenter_empty()
     }
+}
+
+pub fn host_desktop_set_option_as_meta(h $&HostDesktopWindow, on bool) {
+    h.option_as_meta = on
+}
+
+pub fn host_desktop_set_allow_alt_chords(h $&HostDesktopWindow, on bool) {
+    h.allow_alt_chords = on
+}
+
+pub fn host_desktop_resize(h $&HostDesktopWindow, w int, h_px int) {
+    cw := pcore.clamp_i(w, 640, 8192)
+    ch := pcore.clamp_i(h_px, 380, 8192)
+    if h.active && h.wins.len > 0 {
+        _ := h.wins[0].resize(cw, ch) >>> (err) {
+            _ := err
+            <<
+        }
+        set_fb_size(cw, ch)
+        set_fb_dpr(host_desktop_pixel_scale(h))
+        h.rgba_valid = false
+    }
+}
+
+pub fn host_desktop_begin_window_drag(h $&HostDesktopWindow) {
+    if h.active {
+        $cur_win := pcore.WindowRect{x: 0, y: 0, w: 0, h: 0}
+        $vis := pcore.WindowRect{x: 0, y: 0, w: 0, h: 0}
+        $mx := 0
+        $my := 0
+        $bu := false
+        if host_native_query_geometry($&cur_win, $&vis, $&mx, $&my, $&bu) {
+            h.pre_drag_rect = cur_win
+            h.drag_snap_pending = true
+        }
+        if xu_target_os() == PLAT_MACOS {
+            host_native_begin_window_drag()
+        }
+    }
+}
+
+pub fn host_desktop_has_native_traffic_lights() bool {
+    << xu_target_os() == PLAT_MACOS
 }
 
 fn hd_win_set_min_size(w &window.Window, mw int, mh int) {
@@ -208,11 +271,17 @@ fn hd_win_present(w &window.Window, rgba &[]u8, pw int, ph int) {
     }
 }
 
-fn hd_win_pointer_state(w &window.Window) events.PointerState {
-    << w.pointer_state() >>> (err) {
-        _ := err
-        << events.PointerState{x: 0.0, y: 0.0, buttons: 0, modifiers: 0}
+fn hd_swizzle_bgra_rgba(px u32) u32 {
+    a := int((px >> u32(24)) & u32(255))
+    $r := int((px >> u32(16)) & u32(255))
+    $g := int((px >> u32(8)) & u32(255))
+    $b := int(px & u32(255))
+    if a < 255 {
+        r = (r * a + 127) / 255
+        g = (g * a + 127) / 255
+        b = (b * a + 127) / 255
     }
+    << (u32(a) << u32(24)) | (u32(b) << u32(16)) | (u32(g) << u32(8)) | u32(r)
 }
 
 pub fn host_desktop_pixel_scale(h &HostDesktopWindow) int {
@@ -234,15 +303,19 @@ pub fn host_desktop_open(h $&HostDesktopWindow, title &string, w int, h_px int) 
         << false
     }
     hd_win_set_min_size(&win, 640, 380)
+    is_mac := xu_target_os() == PLAT_MACOS
     ht := window.HitTestMargins{
         titlebar_height: pcore.TITLEBAR_H,
         resize_border: 6,
-        drag_exclude_right: 204,
-        enabled: true
+        drag_exclude_right: 266,
+        enabled: !is_mac
     }
     hd_win_set_hit_test(&win, &ht)
     hd_win_show(&win)
     hd_win_raise(&win)
+    if is_mac {
+        host_native_configure_window(w, h_px)
+    }
     hd_win_start_text(&win)
     h.wins = [win]
     h.rgba = []u8{}
@@ -250,12 +323,17 @@ pub fn host_desktop_open(h $&HostDesktopWindow, title &string, w int, h_px int) 
     h.pending_text = []string{}
     h.last_title = *title + ""
     h.last_focused = true
+    h.last_key_mods = 0
+    h.last_opacity_state = 0
     h.active = true
     set_fb_size(w, h_px)
     sc0 := host_desktop_pixel_scale(h)
     set_fb_dpr(sc0)
     h.rgba.resize_zero(w * h_px * sc0 * sc0 * 4)
     _ := host_gpu_init($&h.gpu, &h.wins[0])
+    if is_mac {
+        host_native_sync_window_opacity(false)
+    }
     << true
 }
 
@@ -346,20 +424,36 @@ pub fn host_desktop_present_rows(h $&HostDesktopWindow, raster $&SwRaster, src_y
         h.rgba.resize_zero(need)
         need_full = true
     }
+    base := raster.pix_ptr()
+    probe_x := pcore.min_i(2, sw - 1)
+    probe_y := pcore.min_i(80, sh - 1)
+    $probe_a := 255
+    unsafe {
+        base_u := base as usize
+        p := (base_u + usize((probe_y * sw + probe_x) * 4)) as *raw u32
+        probe_a = int((*p >> u32(24)) & u32(255))
+    }
+    want_st := pcore.sel_i(probe_a < 255, 2, 1)
     $sy0 := 0
     $sy1 := sh
     if !need_full {
-        dpr := fb_dpr()
-        sy0 = pcore.clamp_i(src_y0 * dpr, 0, sh)
-        sy1 = pcore.clamp_i(src_y1 * dpr, 0, sh)
+        sy0 = pcore.clamp_i(src_y0, 0, sh)
+        sy1 = pcore.clamp_i(src_y1, 0, sh)
         if sy0 >= sy1 {
+            if want_st != h.last_opacity_state {
+                h.last_opacity_state = want_st
+                host_native_sync_window_opacity(want_st == 1)
+            }
             if !host_gpu_present_rgba($&h.gpu, &h.rgba, pw, ph) {
                 hd_win_present(&h.wins[0], &h.rgba, pw, ph)
+                if xu_target_os() == PLAT_MACOS && h.last_opacity_state != 3 {
+                    h.last_opacity_state = 3
+                    host_native_sync_window_opacity(false)
+                }
             }
             <<
         }
     }
-    base := raster.pix_ptr()
     unsafe {
         dst_u := usize(*((&h.rgba) as *raw u64))
         if dst_u == usize(0) { << }
@@ -371,8 +465,7 @@ pub fn host_desktop_present_rows(h $&HostDesktopWindow, raster $&SwRaster, src_y
                 $dp := dst_u + usize(sy * sw * 4)
                 end_sp := sp + usize(sw * 4)
                 while sp < end_sp {
-                    px := *(sp as *raw u32)
-                    *(dp as *raw u32) = u32(0xFF000000) | ((px & u32(0x00FF0000)) >> u32(16)) | (px & u32(0x0000FF00)) | ((px & u32(0x000000FF)) << u32(16))
+                    *(dp as *raw u32) = hd_swizzle_bgra_rgba(*(sp as *raw u32))
                     sp += usize(4)
                     dp += usize(4)
                 }
@@ -388,8 +481,7 @@ pub fn host_desktop_present_rows(h $&HostDesktopWindow, raster $&SwRaster, src_y
                 $dp1 := dp0 + drow
                 end_sp := sp + usize(sw * 4)
                 while sp < end_sp {
-                    px := *(sp as *raw u32)
-                    abgr := u32(0xFF000000) | ((px & u32(0x00FF0000)) >> u32(16)) | (px & u32(0x0000FF00)) | ((px & u32(0x000000FF)) << u32(16))
+                    abgr := hd_swizzle_bgra_rgba(*(sp as *raw u32))
                     pair := (u64(abgr) << u64(32)) | u64(abgr)
                     *(dp0 as *raw u64) = pair
                     *(dp1 as *raw u64) = pair
@@ -408,8 +500,7 @@ pub fn host_desktop_present_rows(h $&HostDesktopWindow, raster $&SwRaster, src_y
                 $sp := src_u + usize(dy * sw * 4)
                 $dp := dst_u + usize(dy * pw * 4)
                 for _ in 0:cw {
-                    px := *(sp as *raw u32)
-                    *(dp as *raw u32) = u32(0xFF000000) | ((px & u32(0x00FF0000)) >> u32(16)) | (px & u32(0x0000FF00)) | ((px & u32(0x000000FF)) << u32(16))
+                    *(dp as *raw u32) = hd_swizzle_bgra_rgba(*(sp as *raw u32))
                     sp += usize(4)
                     dp += usize(4)
                 }
@@ -418,8 +509,16 @@ pub fn host_desktop_present_rows(h $&HostDesktopWindow, raster $&SwRaster, src_y
             h.rgba_valid = false
         }
     }
+    if want_st != h.last_opacity_state || (need_full && xu_target_os() == PLAT_MACOS && h.last_opacity_state != 3) {
+        h.last_opacity_state = want_st
+        host_native_sync_window_opacity(want_st == 1)
+    }
     if !host_gpu_present_rgba($&h.gpu, &h.rgba, pw, ph) {
         hd_win_present(&h.wins[0], &h.rgba, pw, ph)
+        if xu_target_os() == PLAT_MACOS && h.last_opacity_state != 3 {
+            h.last_opacity_state = 3
+            host_native_sync_window_opacity(false)
+        }
     }
 }
 
@@ -443,7 +542,16 @@ pub fn host_desktop_encode_png_bytes(raster $&SwRaster) string {
         end_sp := src_u + usize(total * 4)
         while sp_u < end_sp {
             px := *(sp_u as *raw u32)
-            *(dp_u as *raw u32) = u32(0xFF000000) | ((px & u32(0x00FF0000)) >> u32(16)) | (px & u32(0x0000FF00)) | ((px & u32(0x000000FF)) << u32(16))
+            a := int((px >> u32(24)) & u32(255))
+            if a < 255 {
+                inv := 255 - a
+                r := ((int((px >> u32(16)) & u32(255)) * a) + (0x0B * inv) + 127) / 255
+                g := ((int((px >> u32(8)) & u32(255)) * a) + (0x0E * inv) + 127) / 255
+                b := ((int(px & u32(255)) * a) + (0x14 * inv) + 127) / 255
+                *(dp_u as *raw u32) = u32(0xFF000000) | (u32(b) << u32(16)) | (u32(g) << u32(8)) | u32(r)
+            } else {
+                *(dp_u as *raw u32) = hd_swizzle_bgra_rgba(px)
+            }
             sp_u += usize(4)
             dp_u += usize(4)
         }
@@ -512,10 +620,9 @@ fn hd_map_special_key(pk int) int {
     if pk == events.KEY_END { << pcore.KEY_END }
     if pk == events.KEY_PAGE_UP { << pcore.KEY_PGUP }
     if pk == events.KEY_PAGE_DOWN { << pcore.KEY_PGDN }
+    if pk == events.KEY_INSERT { << pcore.KEY_INS }
     if pk == events.KEY_DELETE { << pcore.KEY_DEL }
-    if pk == events.KEY_F1 { << pcore.KEY_F1 }
-    if pk == events.KEY_F5 { << pcore.KEY_F5 }
-    if pk == events.KEY_F12 { << pcore.KEY_F12 }
+    if pk >= events.KEY_F1 && pk <= events.KEY_F12 { << pcore.KEY_F1 + (pk - events.KEY_F1) }
     << 0
 }
 
@@ -523,6 +630,7 @@ fn hd_map_shortcut_ascii(pk int) int {
     if pk >= events.KEY_A && pk <= events.KEY_Z { << 97 + (pk - events.KEY_A) }
     if pk >= events.KEY_1 && pk <= events.KEY_9 { << 49 + (pk - events.KEY_1) }
     if pk == events.KEY_0 { << 48 }
+    if pk == events.KEY_SPACE { << 32 }
     if pk == events.KEY_MINUS { << 45 }
     if pk == events.KEY_EQUALS { << 61 }
     if pk == events.KEY_SLASH { << 47 }
@@ -530,6 +638,10 @@ fn hd_map_shortcut_ascii(pk int) int {
     if pk == events.KEY_PERIOD { << 46 }
     if pk == events.KEY_LEFT_BRACKET { << 91 }
     if pk == events.KEY_RIGHT_BRACKET { << 93 }
+    if pk == events.KEY_BACKSLASH { << 92 }
+    if pk == events.KEY_SEMICOLON { << 59 }
+    if pk == events.KEY_APOSTROPHE { << 39 }
+    if pk == events.KEY_GRAVE { << 96 }
     << 0
 }
 
@@ -554,8 +666,10 @@ pub fn host_desktop_poll_events(h $&HostDesktopWindow, req_exit $&bool) string {
     if lw <= 0 { lw = cur_w }
     if lh <= 0 { lh = cur_h }
     $out := ""
+    hd_poll_post_drag_snap(h, $&out)
     if st.focused != h.last_focused {
         h.last_focused = st.focused
+        if !st.focused { h.last_key_mods = 0 }
         hd_push_ev($&out, 10, 0, 0, pcore.sel_i(st.focused, 1, 0))
     }
     for _ in 0:events.QUEUE_CAPACITY {
@@ -587,8 +701,9 @@ pub fn host_desktop_poll_events(h $&HostDesktopWindow, req_exit $&bool) string {
             }
             if dz != 0 { hd_push_ev($&out, 7, px, py, dz) }
         } else if ev.kind == events.EVENT_KEY_DOWN {
+            h.last_key_mods = mods
             $ch := hd_map_special_key(ev.physical_key)
-            has_cmd := (mods & (pcore.MOD_CMD | pcore.MOD_CTRL | pcore.MOD_ALT)) != 0
+            has_cmd := (mods & pcore.MOD_CMD) != 0 || (mods & pcore.MOD_CTRL) != 0 || ((h.option_as_meta || h.allow_alt_chords) && (mods & pcore.MOD_ALT) != 0)
             if ch == 0 && has_cmd {
                 ch = hd_map_shortcut_ascii(ev.physical_key)
                 if ch == 0 && ev.logical_key >= 32 && ev.logical_key < 127 {
@@ -598,10 +713,11 @@ pub fn host_desktop_poll_events(h $&HostDesktopWindow, req_exit $&bool) string {
             if ch != 0 {
                 hd_push_ev($&out, 6, 0, 0, (mods << 16) | (ch & 0xFFFF))
             }
+        } else if ev.kind == events.EVENT_KEY_UP {
+            h.last_key_mods = mods
         } else if ev.kind == events.EVENT_TEXT_INPUT {
-            ps := hd_win_pointer_state(&h.wins[0])
-            tmods := hd_map_mods(ps.modifiers)
-            if (tmods & (pcore.MOD_CMD | pcore.MOD_CTRL)) == 0 && ev.text.len > 0 {
+            blocked := (h.last_key_mods & (pcore.MOD_CMD | pcore.MOD_CTRL)) != 0 || (h.option_as_meta && (h.last_key_mods & pcore.MOD_ALT) != 0)
+            if !blocked && ev.text.len > 0 {
                 h.pending_text.push(ev.text + "")
             }
         } else if ev.kind == events.EVENT_RESIZED || ev.kind == events.EVENT_PIXEL_SIZE_CHANGED {

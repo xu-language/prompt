@@ -1,0 +1,484 @@
+@prompt/app
+
+pcore #prompt/core
+plat #prompt/platform
+
+// Workspace Keyboard Routing, Modal Key Interception, Chords & Scrollback Keys.
+
+fn (a $&PromptApp) handle_modal_key_down(key int, mods int, is_mac bool, has_shift bool, handled $&bool) bool {
+    *handled = true
+    if a.paste_dlg_open {
+        if key == 13 { a.commit_paste_dialog(false) }
+        else if key == 9 { a.commit_paste_dialog(true) }
+        else if key == 27 {
+            a.paste_dlg_open = false
+            a.needs_full_redraw = true
+        }
+        << true
+    }
+
+    if a.tab_rename_idx >= 0 {
+        if key == 27 {
+            a.tab_rename_idx = -1
+            a.needs_full_redraw = true
+        } else if key == 13 {
+            if a.tab_rename_idx < a.tabs.len {
+                old_act := a.active_tab
+                a.active_tab = a.tab_rename_idx
+                buf_c := a.tab_rename_buf + ""
+                a.set_active_tab_title(&buf_c)
+                a.active_tab = old_act
+            }
+            a.tab_rename_idx = -1
+            a.needs_full_redraw = true
+        } else if key == 8 || key == 127 {
+            if a.tab_rename_buf.len > 0 {
+                a.tab_rename_buf = (&a.tab_rename_buf)[0 : a.tab_rename_buf.len - 1]
+                a.needs_full_redraw = true
+            }
+        }
+        << true
+    }
+
+    if a.ctx_menu_open && key == 27 {
+        a.ctx_menu_open = false
+        a.ctx_menu_link = ""
+        a.needs_full_redraw = true
+        << true
+    }
+
+    if a.snap_menu_open && key == 27 {
+        a.snap_menu_open = false
+        a.needs_full_redraw = true
+        << true
+    }
+
+    if a.prefs_open && a.prefs_key_recording >= 0 {
+        if key == 27 {
+            a.prefs_key_recording = -1
+            a.needs_full_redraw = true
+        } else if key != 0 {
+            rec := a.prefs_key_recording
+            ch := pcore.KeyChord{mods: mods & 15, key: pcore.sel_i(key >= 65 && key <= 90, key + 32, key)}
+            pcore.keybind_slot_set($&a.cfg.keys, rec, ch)
+            a.prefs_key_recording = -1
+            a.mark_config_changed()
+            a.show_toast("Keybind Updated", pcore.keybind_slot_title(rec) + " -> " + pcore.format_key_chord_display(ch, is_mac))
+        }
+        << true
+    }
+    if a.prefs_open && a.prefs_tab == 3 && a.prefs_color_editing {
+        if key == 27 {
+            a.prefs_color_editing = false
+            a.needs_full_redraw = true
+            << true
+        }
+        if key == 13 {
+            if apply_hex_to_selected_slot(a) { a.mark_config_changed() }
+            << true
+        }
+        if key == 8 || key == 127 {
+            if a.prefs_color_hex.len > 0 {
+                a.prefs_color_hex = (&a.prefs_color_hex)[0 : a.prefs_color_hex.len - 1]
+                if a.prefs_ui.built {
+                    w_set_val($&a.prefs_ui.screen, a.prefs_ui.inp_hex, a.prefs_color_hex + "")
+                }
+                a.needs_full_redraw = true
+            }
+            << true
+        }
+        << true
+    }
+
+    if a.palette_open {
+        items := filter_palette_actions(&a.cfg, &a.palette_query)
+        if key == 27 {
+            a.palette_open = false
+            a.needs_full_redraw = true
+            << true
+        }
+        if key == pcore.KEY_UP && items.len > 0 {
+            a.palette_sel = (a.palette_sel + items.len - 1) % items.len
+            a.needs_full_redraw = true
+            << true
+        }
+        if key == pcore.KEY_DOWN && items.len > 0 {
+            a.palette_sel = (a.palette_sel + 1) % items.len
+            a.needs_full_redraw = true
+            << true
+        }
+        if key == 13 && items.len > 0 {
+            idx := pcore.clamp_i(a.palette_sel, 0, items.len - 1)
+            act_id := items[idx].id + ""
+            a.palette_open = false
+            execute_palette_action(a, &act_id)
+            a.needs_full_redraw = true
+            << true
+        }
+        if (key == 8 || key == 127) && a.palette_query.len > 0 {
+            a.palette_query = (&a.palette_query)[0 : a.palette_query.len - 1]
+            a.palette_sel = 0
+            a.needs_full_redraw = true
+            << true
+        }
+        << true
+    }
+
+    if a.prefs_open && key == 27 {
+        a.prefs_open = false
+        a.needs_full_redraw = true
+        << true
+    }
+
+    if a.search_open {
+        if key == 27 {
+            a.search_open = false
+            pi := a.active_pane_index()
+            if pi >= 0 { a.panes[pi].search_hit_abs = -1 }
+            a.needs_full_redraw = true
+            << true
+        }
+        if key == 13 {
+            if a.search_hits.len > 0 {
+                if has_shift { a.search_hit_idx = (a.search_hit_idx + 1) % a.search_hits.len }
+                else { a.search_hit_idx = (a.search_hit_idx + a.search_hits.len - 1) % a.search_hits.len }
+                a.jump_to_search_hit()
+            }
+            << true
+        }
+        if key == 8 || key == 127 {
+            if a.search_query.len > 0 {
+                a.search_query = (&a.search_query)[0 : a.search_query.len - 1]
+                a.update_search_hits()
+                a.needs_full_redraw = true
+            }
+            << true
+        }
+        << true
+    }
+
+    *handled = false
+    << false
+}
+
+fn (a $&PromptApp) handle_scrollback_key_down(key int, mods int, has_shift bool, has_find_cmd bool) bool {
+    pi_sb := a.active_pane_index()
+    if pi_sb < 0 || a.panes[pi_sb].term.grid.using_alt { << false }
+    if has_shift && (mods & (pcore.MOD_CMD | pcore.MOD_CTRL | pcore.MOD_ALT)) == 0 {
+        if key == pcore.KEY_PGUP {
+            _ := a.panes[pi_sb].scroll_lines(pcore.max_i(1, a.panes[pi_sb].term.grid.rows - 2))
+            a.needs_full_redraw = true
+            << true
+        }
+        if key == pcore.KEY_PGDN {
+            _ := a.panes[pi_sb].scroll_lines(-pcore.max_i(1, a.panes[pi_sb].term.grid.rows - 2))
+            a.needs_full_redraw = true
+            << true
+        }
+    }
+    if (has_shift || has_find_cmd) && (mods & pcore.MOD_ALT) == 0 {
+        if key == pcore.KEY_HOME {
+            cnt := a.panes[pi_sb].term.grid.scrollback.count
+            if cnt > 0 { _ := a.panes[pi_sb].scroll_lines(cnt) }
+            a.needs_full_redraw = true
+            << true
+        }
+        if key == pcore.KEY_END {
+            cnt := a.panes[pi_sb].term.grid.scrollback.count
+            if cnt > 0 { _ := a.panes[pi_sb].scroll_lines(-cnt) }
+            a.needs_full_redraw = true
+            << true
+        }
+    }
+    << false
+}
+
+pub fn (a &PromptApp) matches_any_workspace_chord(key int, mods int) bool {
+    is_mac := xu_target_os() == plat.PLAT_MACOS
+    k := &a.cfg.keys
+    for i in 0:pcore.keybind_slot_count() {
+        if pcore.chord_matches(pcore.keybind_slot_get(k, i), key, mods, is_mac) {
+            << true
+        }
+    }
+    if (mods & (pcore.MOD_CTRL | pcore.MOD_ALT)) == (pcore.MOD_CTRL | pcore.MOD_ALT) && (mods & pcore.MOD_CMD) == 0 {
+        if key == pcore.KEY_UP || key == pcore.KEY_DOWN || key == pcore.KEY_LEFT || key == pcore.KEY_RIGHT || key == 99 || key == 67 || key == 13 || key == 8 || key == 127 {
+            << true
+        }
+    }
+    << false
+}
+
+pub fn (a $&PromptApp) handle_key_down(key int, mods int) bool {
+    a.cursor_phase_on = true
+    a.blink_tick = 0
+    is_mac := xu_target_os() == plat.PLAT_MACOS
+    has_shift := (mods & pcore.MOD_SHIFT) != 0
+
+    // Global modal toggles work even when overlay is open
+    if pcore.chord_matches(a.cfg.keys.palette, key, mods, is_mac) && !(a.prefs_open && a.prefs_key_recording >= 0) {
+        a.palette_open = !a.palette_open
+        a.palette_query = ""
+        a.palette_sel = 0
+        if a.palette_open { a.prefs_open = false }
+        a.needs_full_redraw = true
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.prefs, key, mods, is_mac) && !(a.prefs_open && a.prefs_key_recording >= 0) {
+        a.prefs_open = !a.prefs_open
+        a.prefs_saved_flash = false
+        a.needs_full_redraw = true
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.toolbelt, key, mods, is_mac) && !(a.prefs_open && a.prefs_key_recording >= 0) {
+        a.toolbelt_open = !a.toolbelt_open
+        a.needs_full_redraw = true
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.search, key, mods, is_mac) && !(a.prefs_open && a.prefs_key_recording >= 0) {
+        a.search_open = !a.search_open
+        if !a.search_open {
+            pi := a.active_pane_index()
+            if pi >= 0 { a.panes[pi].search_hit_abs = -1 }
+        }
+        a.needs_full_redraw = true
+        << true
+    }
+
+    $modal_handled := false
+    mres := a.handle_modal_key_down(key, mods, is_mac, has_shift, $&modal_handled)
+    if modal_handled { << mres }
+
+    has_find_cmd := (mods & pcore.MOD_CMD) != 0 || (!is_mac && (mods & pcore.MOD_CTRL) != 0)
+    if has_find_cmd && (mods & pcore.MOD_ALT) == 0 && (key == 103 || key == 71) && a.search_query.len > 0 && a.search_hits.len > 0 {
+        if has_shift { a.search_hit_idx = (a.search_hit_idx + a.search_hits.len - 1) % a.search_hits.len }
+        else { a.search_hit_idx = (a.search_hit_idx + 1) % a.search_hits.len }
+        a.jump_to_search_hit()
+        << true
+    }
+
+    if a.handle_scrollback_key_down(key, mods, has_shift, has_find_cmd) { << true }
+
+    if pcore.chord_matches(a.cfg.keys.quit, key, mods, is_mac) {
+        a.request_exit = true
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.pin, key, mods, is_mac) {
+        a.toggle_always_on_top()
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.visor, key, mods, is_mac) {
+        a.request_window_snap(pcore.SNAP_TOP)
+        << true
+    }
+    if (mods & (pcore.MOD_CTRL | pcore.MOD_ALT)) == (pcore.MOD_CTRL | pcore.MOD_ALT) && (mods & pcore.MOD_CMD) == 0 {
+        if key == pcore.KEY_UP {
+            a.request_window_snap(pcore.SNAP_TOP)
+            << true
+        }
+        if key == pcore.KEY_DOWN {
+            a.request_window_snap(pcore.SNAP_BOTTOM)
+            << true
+        }
+        if key == pcore.KEY_LEFT {
+            a.request_window_snap(pcore.SNAP_LEFT)
+            << true
+        }
+        if key == pcore.KEY_RIGHT {
+            a.request_window_snap(pcore.SNAP_RIGHT)
+            << true
+        }
+        if key == 99 || key == 67 {
+            a.request_window_snap(pcore.SNAP_CENTER)
+            << true
+        }
+        if key == 13 {
+            a.request_window_snap(pcore.SNAP_MAXIMIZE)
+            << true
+        }
+        if key == 8 || key == 127 {
+            a.request_window_snap(pcore.SNAP_NONE)
+            << true
+        }
+    }
+    if pcore.chord_matches(a.cfg.keys.close_pane, key, mods, is_mac) {
+        _ := a.close_active_pane_or_tab()
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.zoom_pane, key, mods, is_mac) {
+        a.toggle_pane_zoom()
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.broadcast, key, mods, is_mac) {
+        a.broadcast_input = !a.broadcast_input
+        a.show_toast("Prompt", pcore.sel_s(a.broadcast_input, "Broadcast Input Enabled", "Broadcast Input Disabled"))
+        a.needs_full_redraw = true
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.copy_output, key, mods, is_mac) {
+        _ := a.copy_last_command_output()
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.copy, key, mods, is_mac) {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].term.grid.sel_active {
+            sel_txt := a.panes[pi].selected_text()
+            if sel_txt.len > 0 {
+                _ := plat.host_clipboard_set(&sel_txt)
+                a.show_toast("Clipboard", "Copied selection (" + str(sel_txt.len) + " bytes)")
+            }
+            << true
+        }
+    }
+    if pcore.chord_matches(a.cfg.keys.font_inc, key, mods, is_mac) {
+        a.adjust_font_size(1)
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.font_dec, key, mods, is_mac) {
+        a.adjust_font_size(-1)
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.font_reset, key, mods, is_mac) {
+        a.adjust_font_size(0)
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.zen, key, mods, is_mac) {
+        a.cfg.chrome_style = pcore.sel_i(a.cfg.chrome_style == pcore.CHROME_ZEN, pcore.CHROME_FULL, pcore.CHROME_ZEN)
+        a.mark_config_changed()
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.cycle_theme, key, mods, is_mac) {
+        a.toggle_theme()
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.new_tab, key, mods, is_mac) {
+        a.new_tab()
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.split_h, key, mods, is_mac) {
+        _ := a.split_active_pane(false)
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.split_v, key, mods, is_mac) {
+        _ := a.split_active_pane(true)
+        << true
+    }
+
+    if (mods & pcore.MOD_CMD) != 0 && has_shift && (mods & pcore.MOD_ALT) == 0 && (key == 91 || key == 93 || key == 123 || key == 125) {
+        a.cycle_tab(pcore.sel_i(key == 91 || key == 123, -1, 1))
+        << true
+    }
+    if (mods & pcore.MOD_CMD) != 0 && (mods & pcore.MOD_ALT) != 0 {
+        if key == pcore.KEY_LEFT {
+            _ := a.focus_pane_direction(-1, 0)
+            << true
+        }
+        if key == pcore.KEY_RIGHT {
+            _ := a.focus_pane_direction(1, 0)
+            << true
+        }
+        if key == pcore.KEY_UP {
+            _ := a.focus_pane_direction(0, -1)
+            << true
+        }
+        if key == pcore.KEY_DOWN {
+            _ := a.focus_pane_direction(0, 1)
+            << true
+        }
+    }
+    if pcore.chord_matches(a.cfg.keys.next_pane, key, mods, is_mac) {
+        a.cycle_pane_focus_dir(1)
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.prev_pane, key, mods, is_mac) {
+        a.cycle_pane_focus_dir(-1)
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.prev_mark, key, mods, is_mac) {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].term.jump_prev_mark() { a.needs_full_redraw = true }
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.next_mark, key, mods, is_mac) {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].term.jump_next_mark() { a.needs_full_redraw = true }
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.clear, key, mods, is_mac) {
+        pi := a.active_pane_index()
+        if pi >= 0 {
+            a.panes[pi].term.grid.erase_in_display(2)
+            a.panes[pi].term.grid.erase_in_display(3)
+            a.needs_full_redraw = true
+        }
+        << true
+    }
+    if pcore.chord_matches(a.cfg.keys.paste, key, mods, is_mac) {
+        clip := plat.host_clipboard_get()
+        if clip.len > 0 { a.request_paste_text(&clip) }
+        << true
+    }
+
+    has_cmd := (mods & pcore.MOD_CMD) != 0 || (!is_mac && (mods & pcore.MOD_CTRL) != 0 && (mods & pcore.MOD_SHIFT) != 0)
+    if has_cmd && key >= 49 && key <= 57 {
+        t_idx := key - 49
+        if t_idx < a.tabs.len {
+            a.active_tab = t_idx
+            a.sync_focus_flags()
+            a.needs_full_redraw = true
+        }
+        << true
+    }
+
+    << a.dispatch_key_to_panes(key, mods)
+}
+
+pub fn (a $&PromptApp) handle_text_input(txt &string) bool {
+    a.cursor_phase_on = true
+    a.blink_tick = 0
+    if a.paste_dlg_open || a.ctx_menu_open { << true }
+    if a.tab_rename_idx >= 0 {
+        if a.tab_rename_buf.len < 24 {
+            a.tab_rename_buf = a.tab_rename_buf + *txt
+            a.needs_full_redraw = true
+        }
+        << true
+    }
+    if a.prefs_open && a.prefs_key_recording >= 0 { << true }
+    if a.prefs_open && a.prefs_tab == 3 && a.prefs_color_editing {
+        $hx := a.prefs_color_hex + ""
+        for i in 0:txt.len {
+            b := (*txt)[i] & 255
+            is_hex := (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) || b == 35
+            if is_hex && hx.len < 7 {
+                hx.push_byte(b)
+            }
+        }
+        a.prefs_color_hex = hx + ""
+        if a.prefs_ui.built {
+            w_set_val($&a.prefs_ui.screen, a.prefs_ui.inp_hex, hx + "")
+        }
+        a.needs_full_redraw = true
+        << true
+    }
+    if a.palette_open {
+        a.palette_query = a.palette_query + *txt
+        a.palette_sel = 0
+        a.needs_full_redraw = true
+        << true
+    }
+    if a.search_open {
+        a.search_query = a.search_query + *txt
+        a.update_search_hits()
+        a.needs_full_redraw = true
+        << true
+    }
+    if !a.broadcast_input {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].read_only {
+            a.show_toast("Pane Locked", "Read-only pane ignores keyboard input")
+            << true
+        }
+    }
+    << a.dispatch_text_to_panes(txt)
+}

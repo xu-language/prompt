@@ -160,27 +160,42 @@ pub fn (g $&ScreenGrid) resize(new_cols int, new_rows int) {
     g.mark_all_dirty()
 }
 
-pub fn (g &ScreenGrid) row_by_abs(abs_row int, out_row $&TermRow) bool {
+pub fn (g &ScreenGrid) has_abs_row(abs_row int) bool {
     if g.using_alt {
-        if abs_row < 0 || abs_row >= g.alt.len { << false }
-        row_copy_into(out_row, &g.alt[abs_row])
-        << true
+        << abs_row >= 0 && abs_row < g.alt.len
+    }
+    base := g.scrollback.total_pushed
+    if abs_row >= base && abs_row < base + g.primary.len { << true }
+    oldest := base - g.scrollback.count
+    if abs_row >= oldest && abs_row < base {
+        << g.scrollback.physical_index(abs_row - oldest) >= 0
+    }
+    << false
+}
+
+// Zero-copy immutable borrow of a row by absolute index. Call `has_abs_row` first.
+pub fn (g &ScreenGrid) row_ref_by_abs(abs_row int) &TermRow {
+    if g.using_alt {
+        idx := pcore.clamp_i(abs_row, 0, g.alt.len - 1)
+        << &g.alt[idx]
     }
     base := g.scrollback.total_pushed
     if abs_row >= base && abs_row < base + g.primary.len {
         idx := abs_row - base
-        row_copy_into(out_row, &g.primary[idx])
-        << true
+        << &g.primary[idx]
     }
     oldest := base - g.scrollback.count
-    if abs_row >= oldest && abs_row < base {
-        pidx := g.scrollback.physical_index(abs_row - oldest)
-        if pidx >= 0 {
-            row_copy_into(out_row, &g.scrollback.slots[pidx])
-            << true
-        }
+    pidx := g.scrollback.physical_index(abs_row - oldest)
+    if pidx >= 0 {
+        << &g.scrollback.slots[pidx]
     }
-    << false
+    << &g.primary[0]
+}
+
+pub fn (g &ScreenGrid) row_by_abs(abs_row int, out_row $&TermRow) bool {
+    if !g.has_abs_row(abs_row) { << false }
+    row_copy_into(out_row, g.row_ref_by_abs(abs_row))
+    << true
 }
 
 pub fn (g &ScreenGrid) viewport_abs_start() int {
@@ -218,13 +233,13 @@ pub fn (g &ScreenGrid) extract_text_range(r0_abs int, c0 int, r1_abs int, c1 int
     $out := ""
     $r := sa
     while r <= ea {
-        $row := TermRow{cells: []Cell{}, dirty: false, wrapped: false, mark_kind: 0, mark_exit: 0, mark_dur_ms: 0}
-        if g.row_by_abs(r, $&row) {
-            tlen := row_trimmed_len(&row)
+        if g.has_abs_row(r) {
+            row := g.row_ref_by_abs(r)
+            tlen := row_trimmed_len(row)
             cs := pcore.sel_i(r == sa, sc, 0)
             ce := pcore.sel_i(r == ea, pcore.min_i(ec + 1, tlen), tlen)
             if ce > cs {
-                out = out + g.row_to_string(&row, cs, ce)
+                out = out + g.row_to_string(row, cs, ce)
             }
             if r < ea && !row.wrapped {
                 out.push_byte(10)
@@ -239,31 +254,32 @@ pub fn (g &ScreenGrid) dump_visible_text() string {
     $out := ""
     base := g.viewport_abs_start()
     for r in 0:g.rows {
-        $row := TermRow{cells: []Cell{}, dirty: false, wrapped: false, mark_kind: 0, mark_exit: 0, mark_dur_ms: 0}
-        if g.row_by_abs(base + r, $&row) {
-            tlen := row_trimmed_len(&row)
-            out = out + g.row_to_string(&row, 0, tlen)
+        abs_r := base + r
+        if g.has_abs_row(abs_r) {
+            row := g.row_ref_by_abs(abs_r)
+            tlen := row_trimmed_len(row)
+            out = out + g.row_to_string(row, 0, tlen)
         }
         if r + 1 < g.rows { out.push_byte(10) }
     }
     << out
 }
 
-pub fn (g &ScreenGrid) search_rows(query &string) []int {
+pub fn (g &ScreenGrid) search_rows_ex(query &string, case_sensitive bool) []int {
     $hits := []int{}
     if query.len == 0 { << hits }
-    qlow := pcore.to_lower_ascii(query)
+    needle := pcore.sel_s(case_sensitive, *query + "", pcore.to_lower_ascii(query))
     oldest := g.oldest_abs_row()
     newest := pcore.sel_i(g.using_alt, g.rows - 1, g.scrollback.total_pushed + g.rows - 1)
     $r := oldest
     while r <= newest {
-        $row := TermRow{cells: []Cell{}, dirty: false, wrapped: false, mark_kind: 0, mark_exit: 0, mark_dur_ms: 0}
-        if g.row_by_abs(r, $&row) {
-            tlen := row_trimmed_len(&row)
+        if g.has_abs_row(r) {
+            row := g.row_ref_by_abs(r)
+            tlen := row_trimmed_len(row)
             if tlen > 0 {
-                row_s := g.row_to_string(&row, 0, tlen)
-                txt := pcore.to_lower_ascii(&row_s)
-                if pcore.index_of(&txt, qlow + "", 0) >= 0 {
+                row_s := g.row_to_string(row, 0, tlen)
+                hay := pcore.sel_s(case_sensitive, row_s + "", pcore.to_lower_ascii(&row_s))
+                if pcore.index_of(&hay, needle + "", 0) >= 0 {
                     hits.push(r)
                 }
             }
@@ -271,4 +287,104 @@ pub fn (g &ScreenGrid) search_rows(query &string) []int {
         r += 1
     }
     << hits
+}
+
+pub fn (g &ScreenGrid) search_rows(query &string) []int {
+    << g.search_rows_ex(query, false)
+}
+
+pub fn (g &ScreenGrid) dump_full_transcript() string {
+    oldest := g.oldest_abs_row()
+    $newest := g.rows - 1
+    if !g.using_alt {
+        $last_prim := g.cur_row
+        for r in (g.cur_row + 1):g.primary.len {
+            if row_trimmed_len(&g.primary[r]) > 0 || g.primary[r].mark_kind != MARK_NONE {
+                last_prim = r
+            }
+        }
+        newest = g.scrollback.total_pushed + last_prim
+    }
+    if newest < oldest { << "" }
+    << g.extract_text_range(oldest, 0, newest, g.cols - 1) + "\n"
+}
+
+fn is_link_delim_cp(cp int) bool {
+    << cp <= 32 || cp == 34 || cp == 39 || cp == 60 || cp == 62 ||
+       cp == 40 || cp == 41 || cp == 91 || cp == 93 || cp == 123 || cp == 125
+}
+
+fn is_trailing_punct_byte(b int) bool {
+    << b == 46 || b == 44 || b == 59 || b == 33 || b == 63 || b == 41
+}
+
+fn has_colon_line_suffix(tok &string) bool {
+    col := pcore.index_of_byte(tok, 58, 1)
+    if col <= 0 || col + 1 >= tok.len { << false }
+    $last_col := col
+    for i in col:tok.len {
+        if ((*tok)[i] & 255) == 58 { last_col = i }
+    }
+    if last_col + 1 >= tok.len { << false }
+    for i in (last_col + 1):tok.len {
+        b := (*tok)[i] & 255
+        if b < 48 || b > 57 { << false }
+    }
+    << true
+}
+
+pub fn (g &ScreenGrid) detect_smart_link_at(abs_row int, col int, cwd &string, out_c0 $&int, out_c1 $&int) string {
+    if !g.has_abs_row(abs_row) { << "" }
+    row := g.row_ref_by_abs(abs_row)
+    if col < 0 || col >= row.cells.len { << "" }
+    $c := col
+    if (row.cells[c].attrs & ATTR_WIDE_CONT) != 0 && c > 0 { c -= 1 }
+    if is_link_delim_cp(row.cells[c].cp) { << "" }
+    $c0 := c
+    while c0 > 0 && !is_link_delim_cp(row.cells[c0 - 1].cp) {
+        c0 -= 1
+    }
+    $c1 := c
+    while c1 + 1 < row.cells.len && !is_link_delim_cp(row.cells[c1 + 1].cp) {
+        c1 += 1
+    }
+    $tok := g.row_to_string(row, c0, c1 + 1)
+    while tok.len > 0 {
+        last_b := tok[tok.len - 1] & 255
+        if is_trailing_punct_byte(last_b) || last_b == 58 {
+            tok = tok[0 : tok.len - 1]
+            if c1 > c0 { c1 -= 1 }
+        } else {
+            <-
+        }
+    }
+    if tok.len < 3 { << "" }
+    low := pcore.to_lower_ascii(&tok)
+    if pcore.starts_with(&low, "https://") || pcore.starts_with(&low, "http://") ||
+       pcore.starts_with(&low, "file://") || pcore.starts_with(&low, "mailto:") ||
+       pcore.starts_with(&low, "ssh://") {
+        *out_c0 = c0
+        *out_c1 = c1
+        << tok
+    }
+    has_scheme := pcore.index_of(&tok, "://", 0) >= 0
+    if !has_scheme {
+        is_abs := pcore.starts_with(&tok, "/") || pcore.starts_with(&tok, "~/")
+        is_rel := pcore.starts_with(&tok, "./") || pcore.starts_with(&tok, "../")
+        has_slash := pcore.index_of_byte(&tok, 47, 0) >= 0
+        has_dot := pcore.index_of_byte(&tok, 46, 1) > 0
+        is_path := is_abs || is_rel || (has_slash && has_dot) || (has_dot && has_colon_line_suffix(&tok))
+        if is_path {
+            *out_c0 = c0
+            *out_c1 = c1
+            if pcore.starts_with(&tok, "./") && cwd.len > 0 {
+                << *cwd + "/" + tok[2 : tok.len]
+            }
+            if !is_abs && cwd.len > 0 && has_slash {
+                << *cwd + "/" + tok
+            }
+            << tok
+        }
+    }
+    << ""
 }

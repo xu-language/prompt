@@ -1,6 +1,8 @@
 @prompt/platform
 $linux
 
+pcore #prompt/core
+
 fn fb_zerocopy_map() u64 { << u64(0) }
 
 fn fb_zerocopy_present(y0 int, y1 int) bool {
@@ -42,4 +44,38 @@ pub fn bootstrap_native_send(msg &string) bool {
 pub fn vfs_native_read_vmo(path &string) string {
     _ := path
     << ""
+}
+
+pub fn host_native_configure_window(w_px int, h_px int) {
+    _ := w_px
+    _ := h_px
+}
+
+pub fn host_native_begin_window_drag() {}
+
+pub fn host_native_sync_window_opacity(opaque bool) {
+    _ := opaque
+}
+
+pub fn host_native_set_always_on_top(on bool) bool {
+    _ := on
+    << false
+}
+
+pub fn host_native_window_level() int { << 0 }
+
+pub fn host_native_mouse_left_down() bool { << false }
+
+pub fn host_native_query_geometry(out_win $&pcore.WindowRect, out_vis $&pcore.WindowRect, out_mx $&int, out_my $&int, out_bottom_up $&bool) bool {
+    _ := out_win
+    _ := out_vis
+    _ := out_mx
+    _ := out_my
+    _ := out_bottom_up
+    << false
+}
+
+pub fn host_native_set_window_rect(r pcore.WindowRect) bool {
+    _ := r
+    << false
 }

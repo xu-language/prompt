@@ -85,25 +85,85 @@ pub fn platform_ensure_dir(dir string) bool {
     << true
 }
 
-pub fn platform_load_config() pcore.PromptConfig {
+pub fn platform_resolved_config_path(cfg &pcore.PromptConfig) string {
+    if cfg.config_path.len > 0 { << cfg.config_path + "" }
+    if xu_target_os() == PLAT_XUOS { << "/tmp/config.xun" }
     dir := platform_data_dir()
     name := "config.xun"
-    user_path := plat_join_path(&dir, &name)
-    user_raw := try_read(user_path, "")
-    if user_raw.len > 0 {
-        << pcore.parse_config_xun(&user_raw)
+    << plat_join_path(&dir, &name)
+}
+
+pub fn platform_host_locale_get() string {
+    if xu_target_os() == PLAT_XUOS { << "zh-CN" }
+    vars := ["PROMPT_LOCALE", "LC_ALL", "LC_MESSAGES", "LANG"]
+    for i in 0:vars.len {
+        raw := strings.trim_space(&os.getenv(vars[i] + ""))
+        if raw.len > 0 {
+            low := pcore.to_lower_ascii(&raw)
+            if pcore.starts_with(&low, "zh") { << "zh-CN" }
+            if pcore.starts_with(&low, "ja") { << "ja-JP" }
+            << "en-US"
+        }
     }
-    local_raw := try_read("config.xun", "")
-    if local_raw.len > 0 {
-        << pcore.parse_config_xun(&local_raw)
+    << "zh-CN"
+}
+
+pub fn platform_load_config_at(explicit_path string) pcore.PromptConfig {
+    $exp := strings.trim_space(&explicit_path)
+    if exp.len == 0 && xu_target_os() != PLAT_XUOS {
+        exp = strings.trim_space(&os.getenv("PROMPT_CONFIG_FILE"))
     }
-    << pcore.config_default()
+    $chosen_path := ""
+    $raw := ""
+    if exp.len > 0 {
+        chosen_path = exp + ""
+        raw = try_read(chosen_path + "", "")
+    } else {
+        dir := platform_data_dir()
+        name := "config.xun"
+        user_path := plat_join_path(&dir, &name)
+        user_raw := try_read(user_path + "", "")
+        if user_raw.len > 0 {
+            chosen_path = user_path
+            raw = user_raw
+        } else {
+            local_raw := try_read("config.xun", "")
+            chosen_path = user_path
+            if local_raw.len > 0 {
+                raw = local_raw
+            }
+        }
+    }
+    $cfg := pcore.parse_config_xun(&raw)
+    cfg.config_path = chosen_path
+    if xu_target_os() != PLAT_XUOS {
+        env_loc := strings.trim_space(&os.getenv("PROMPT_LOCALE"))
+        if env_loc.len > 0 {
+            cfg.locale_tag = platform_host_locale_get()
+        } else if !cfg.locale_explicit {
+            cfg.locale_tag = platform_host_locale_get()
+        }
+    }
+    << cfg
+}
+
+pub fn platform_load_config() pcore.PromptConfig {
+    << platform_load_config_at("")
 }
 
 pub fn platform_save_config(cfg &pcore.PromptConfig) bool {
     text := pcore.serialize_config_xun(cfg)
     if xu_target_os() == PLAT_XUOS {
         << atomic_write_file("/tmp/config.xun", text)
+    }
+    if cfg.config_path.len > 0 {
+        parent := plat_path_parent(&cfg.config_path)
+        if parent.len > 0 {
+            _ := platform_ensure_dir(parent)
+        }
+        if atomic_write_file(cfg.config_path + "", text) {
+            << true
+        }
     }
     dir := platform_data_dir()
     if platform_ensure_dir(dir + "") {
@@ -116,23 +176,29 @@ pub fn platform_save_config(cfg &pcore.PromptConfig) bool {
     << atomic_write_file("config.xun", text)
 }
 
+pub fn platform_expand_path(raw &string) string {
+    t := strings.trim_space(raw)
+    if t.len == 0 || xu_target_os() == PLAT_XUOS { << t }
+    if t == "~" || pcore.starts_with(&t, "~/") || pcore.starts_with(&t, "~\\") {
+        $home := os.getenv("HOME")
+        if home.len == 0 { home = os.getenv("USERPROFILE") }
+        if home.len > 0 {
+            if t.len == 1 { << home }
+            << home + t[1 : t.len]
+        }
+    }
+    << t
+}
+
 pub fn platform_initial_cwd() string {
     if xu_target_os() == PLAT_XUOS { << "/tmp" }
     pwd := os.getenv("PWD")
     if pwd.len > 0 { << pwd }
     home := os.getenv("HOME")
     if home.len > 0 { << home }
+    uprof := os.getenv("USERPROFILE")
+    if uprof.len > 0 { << uprof }
     << "/tmp"
-}
-
-pub fn platform_host_locale_get() string {
-    if xu_target_os() == PLAT_XUOS { << "zh-CN" }
-    ov := os.getenv("PROMPT_LOCALE")
-    if ov.len > 0 { << ov }
-    lang := os.getenv("LANG")
-    if pcore.starts_with(&lang, "zh") { << "zh-CN" }
-    if pcore.starts_with(&lang, "ja") { << "ja-JP" }
-    << "zh-CN"
 }
 
 pub fn platform_host_locale_set(loc &string) bool {
@@ -142,4 +208,104 @@ pub fn platform_host_locale_set(loc &string) bool {
         << false
     }
     << true
+}
+
+fn is_builtin_mono_name(low &string) bool {
+    << low.len == 0 || *low == "default" || *low == "builtin" || *low == "jetbrains mono" || *low == "jetbrainsmono" || *low == "mono"
+}
+
+fn try_read_font_file(path &string) string {
+    if path.len == 0 { << "" }
+    raw := try_read(*path + "", "")
+    if raw.len > 500 { << raw }
+    << ""
+}
+
+// Resolve a custom font family name or explicit .ttf/.otf/.ttc path to raw font bytes.
+// Returns "" to use the bundled JetBrains Mono asset (assets/mono.ttf).
+pub fn platform_read_custom_font_bytes(family &string) string {
+    if xu_target_os() == PLAT_XUOS { << "" }
+    trimmed := strings.trim_space(family)
+    low := pcore.to_lower_ascii(&trimmed)
+    if is_builtin_mono_name(&low) { << "" }
+
+    $spec := trimmed + ""
+    if pcore.starts_with(&spec, "~/") {
+        $home := os.getenv("HOME")
+        if home.len == 0 { home = os.getenv("USERPROFILE") }
+        if home.len > 0 { spec = home + spec[1 : spec.len] }
+    }
+    if pcore.index_of_byte(&spec, 47, 0) >= 0 || pcore.index_of_byte(&spec, 92, 0) >= 0 ||
+       pcore.ends_with(&low, ".ttf") || pcore.ends_with(&low, ".otf") || pcore.ends_with(&low, ".ttc") {
+        b := try_read_font_file(&spec)
+        if b.len > 500 { << b }
+        asset_p := platform_find_asset(spec + "")
+        << try_read_font_file(&asset_p)
+    }
+
+    os_id := xu_target_os()
+    $cands := []string{}
+    if os_id == PLAT_MACOS {
+        home := os.getenv("HOME")
+        if pcore.index_of(&low, "menlo", 0) >= 0 {
+            cands.push("/System/Library/Fonts/Menlo.ttc")
+        } else if pcore.index_of(&low, "monaco", 0) >= 0 {
+            cands.push("/System/Library/Fonts/Monaco.ttf")
+        } else if pcore.index_of(&low, "sf", 0) >= 0 {
+            cands.push("/System/Library/Fonts/SFNSMono.ttf")
+        } else if pcore.index_of(&low, "courier", 0) >= 0 {
+            cands.push("/System/Library/Fonts/Courier.ttc")
+            cands.push("/System/Library/Fonts/Supplemental/Courier New.ttf")
+        } else {
+            dirs := ["/Library/Fonts", "/System/Library/Fonts", "/System/Library/Fonts/Supplemental"]
+            if home.len > 0 { cands.push(home + "/Library/Fonts/" + trimmed + ".ttf") }
+            for di in 0:dirs.len {
+                cands.push(dirs[di] + "/" + trimmed + ".ttf")
+                cands.push(dirs[di] + "/" + trimmed + ".otf")
+                cands.push(dirs[di] + "/" + trimmed + ".ttc")
+            }
+        }
+    } else if os_id == PLAT_LINUX {
+        home := os.getenv("HOME")
+        if pcore.index_of(&low, "dejavu", 0) >= 0 {
+            cands.push("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")
+        } else if pcore.index_of(&low, "ubuntu", 0) >= 0 {
+            cands.push("/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf")
+        } else if pcore.index_of(&low, "liberation", 0) >= 0 {
+            cands.push("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf")
+        } else if pcore.index_of(&low, "noto", 0) >= 0 {
+            cands.push("/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf")
+        } else if pcore.index_of(&low, "fira", 0) >= 0 {
+            cands.push("/usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf")
+            cands.push("/usr/share/fonts/opentype/fira/FiraCode-Regular.ttf")
+        } else if pcore.index_of(&low, "hack", 0) >= 0 {
+            cands.push("/usr/share/fonts/truetype/hack/Hack-Regular.ttf")
+        }
+        if home.len > 0 {
+            cands.push(home + "/.local/share/fonts/" + trimmed + ".ttf")
+            cands.push(home + "/.fonts/" + trimmed + ".ttf")
+        }
+    } else if os_id == PLAT_WINDOWS {
+        $win_d := os.getenv("WINDIR")
+        if win_d.len == 0 { win_d = "C:\\Windows" }
+        loc_d := os.getenv("LOCALAPPDATA")
+        if pcore.index_of(&low, "consolas", 0) >= 0 {
+            cands.push(win_d + "\\Fonts\\consola.ttf")
+        } else if pcore.index_of(&low, "cascadia", 0) >= 0 {
+            cands.push(win_d + "\\Fonts\\CascadiaMono.ttf")
+            cands.push(win_d + "\\Fonts\\CascadiaCode.ttf")
+            if loc_d.len > 0 { cands.push(loc_d + "\\Microsoft\\Windows\\Fonts\\CascadiaMono.ttf") }
+        } else if pcore.index_of(&low, "courier", 0) >= 0 {
+            cands.push(win_d + "\\Fonts\\cour.ttf")
+        } else {
+            cands.push(win_d + "\\Fonts\\" + trimmed + ".ttf")
+            if loc_d.len > 0 { cands.push(loc_d + "\\Microsoft\\Windows\\Fonts\\" + trimmed + ".ttf") }
+        }
+    }
+
+    for i in 0:cands.len {
+        bytes := try_read_font_file(&cands[i])
+        if bytes.len > 500 { << bytes }
+    }
+    << ""
 }

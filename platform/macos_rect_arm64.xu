@@ -1,0 +1,17 @@
+@prompt/platform
+$macos arm64
+
+#ffi
+
+extern "C" {
+    fn pm_msg_rect_0_a64(fn_ptr c_ptr, obj c_ptr, sel c_ptr) MacRect = dynamic
+    fn pm_msg_point_0_a64(fn_ptr c_ptr, obj c_ptr, sel c_ptr) MacPoint = dynamic
+}
+
+fn pm_msg_rect_0(rt &MacObjcRt, obj c_ptr, sel c_ptr) MacRect {
+    unsafe { << pm_msg_rect_0_a64(rt.ms, obj, sel) }
+}
+
+fn pm_msg_point_0(rt &MacObjcRt, obj c_ptr, sel c_ptr) MacPoint {
+    unsafe { << pm_msg_point_0_a64(rt.ms, obj, sel) }
+}

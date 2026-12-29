@@ -19,100 +19,108 @@ pub fn locale_tag(loc int) string {
     << "en-US"
 }
 
+pub fn next_locale_tag(cur &string) string {
+    loc := parse_locale_tag(cur)
+    if loc == LOCALE_ZH { << "en-US" }
+    if loc == LOCALE_EN { << "ja-JP" }
+    << "zh-CN"
+}
+
+pub fn tr3(loc int, zh string, ja string, en string) string {
+    if loc == LOCALE_ZH { << zh }
+    if loc == LOCALE_JA { << ja }
+    << en
+}
+
 pub fn tr(loc int, key string) string {
-    if key == "app_title" {
-        if loc == LOCALE_ZH { << "令台 Prompt" }
-        << "Prompt"
-    }
-    if key == "prefs_title" {
-        if loc == LOCALE_ZH { << "外观与界面定制 (Cmd+,)" }
-        if loc == LOCALE_JA { << "外観とUI設定 (Cmd+,)" }
-        << "Appearance & UI Customization (Cmd+,)"
-    }
-    if key == "palette_title" {
-        if loc == LOCALE_ZH { << "命令面板 (Cmd+Shift+P)" }
-        if loc == LOCALE_JA { << "コマンドパレット (Cmd+Shift+P)" }
-        << "Command Palette (Cmd+Shift+P)"
-    }
-    if key == "palette_hint" {
-        if loc == LOCALE_ZH { << "输入过滤操作、主题、预设或分屏控制..." }
-        if loc == LOCALE_JA { << "コマンドやテーマを検索..." }
-        << "Filter commands, themes, profiles, or panes..."
-    }
-    if key == "lbl_theme" {
-        if loc == LOCALE_ZH { << "配色主题" }
-        if loc == LOCALE_JA { << "テーマ" }
-        << "Color Scheme"
-    }
-    if key == "lbl_chrome" {
-        if loc == LOCALE_ZH { << "窗口布局" }
-        if loc == LOCALE_JA { << "ウィンドウ構成" }
-        << "Window Chrome"
-    }
-    if key == "lbl_font" {
-        if loc == LOCALE_ZH { << "字号与行高" }
-        if loc == LOCALE_JA { << "フォントと行間" }
-        << "Font & Line Height"
-    }
-    if key == "lbl_padding" {
-        if loc == LOCALE_ZH { << "内边距与变暗" }
-        if loc == LOCALE_JA { << "余白と非アクティブ減光" }
-        << "Padding & Pane Dim"
-    }
-    if key == "lbl_cursor" {
-        if loc == LOCALE_ZH { << "光标与栏位" }
-        if loc == LOCALE_JA { << "カーソルとバー" }
-        << "Cursor & Bars"
-    }
-    if key == "lbl_tabbar_accent" {
-        if loc == LOCALE_ZH { << "标签位置与强调色" }
-        if loc == LOCALE_JA { << "タブ位置とアクセント" }
-        << "Tab Bar & Accent"
-    }
-    if key == "lbl_profile" {
-        if loc == LOCALE_ZH { << "场景预设" }
-        if loc == LOCALE_JA { << "プロファイル" }
-        << "Scene Profiles"
-    }
-    if key == "btn_save" {
-        if loc == LOCALE_ZH { << "保存至 config.xun" }
-        if loc == LOCALE_JA { << "設定を保存" }
-        << "Save config.xun"
-    }
-    if key == "saved_ok" {
-        if loc == LOCALE_ZH { << "已保存" }
-        if loc == LOCALE_JA { << "保存済み" }
-        << "Saved"
-    }
-    if key == "search_hint" {
-        if loc == LOCALE_ZH { << "搜索回滚与屏幕输出..." }
-        if loc == LOCALE_JA { << "出力を検索..." }
-        << "Search terminal scrollback..."
-    }
-    if key == "alt_screen" {
-        if loc == LOCALE_ZH { << "备屏 TUI" }
-        if loc == LOCALE_JA { << "代替画面" }
-        << "ALT SCREEN"
-    }
-    if key == "primary_screen" {
-        if loc == LOCALE_ZH { << "主屏" }
-        if loc == LOCALE_JA { << "標準画面" }
-        << "PRIMARY"
-    }
-    if key == "marks_label" {
-        if loc == LOCALE_ZH { << "语义标记" }
-        if loc == LOCALE_JA { << "マーク" }
-        << "MARKS"
-    }
-    if key == "broadcast_on" {
-        if loc == LOCALE_ZH { << "广播输入" }
-        if loc == LOCALE_JA { << "同報入力" }
-        << "BROADCAST"
-    }
-    if key == "zoomed_on" {
-        if loc == LOCALE_ZH { << "单窗放大" }
-        if loc == LOCALE_JA { << "最大化" }
-        << "ZOOMED"
-    }
+    if key == "app_title" { << tr3(loc, "令台 Prompt", "Prompt", "Prompt") }
+    if key == "prefs_title" { << tr3(loc, "设置与自定义", "設定とカスタマイズ", "Settings & Custom") }
+    if key == "tab_general" { << tr3(loc, "通用", "一般", "General") }
+    if key == "tab_appearance" { << tr3(loc, "外观", "外観", "Appearance") }
+    if key == "tab_profiles" { << tr3(loc, "配置预设", "プロファイル", "Profiles") }
+    if key == "tab_colors" { << tr3(loc, "配色", "カラー", "Colors") }
+    if key == "tab_keys" { << tr3(loc, "快捷键", "キー", "Keys") }
+    if key == "tab_behavior" { << tr3(loc, "行为与Shell", "動作とシェル", "Behavior") }
+    if key == "palette_title" { << tr3(loc, "命令面板 (Cmd+Shift+P)", "コマンドパレット (Cmd+Shift+P)", "Command Palette (Cmd+Shift+P)") }
+    if key == "palette_hint" { << tr3(loc, "输入过滤操作、主题、预设、语言或分屏...", "コマンドやテーマを検索...", "Filter commands, themes, profiles, locale...") }
+    if key == "lbl_theme" { << tr3(loc, "配色主题", "テーマ", "Color Scheme") }
+    if key == "lbl_chrome" { << tr3(loc, "窗口布局与不透明度", "レイアウトと不透明度", "Chrome & Opacity") }
+    if key == "lbl_font" { << tr3(loc, "字体与排版", "フォントと組版", "Font & Typography") }
+    if key == "lbl_padding" { << tr3(loc, "边距与失焦变暗", "余白と非アクティブ減光", "Padding & Inactive Dim") }
+    if key == "lbl_cursor" { << tr3(loc, "光标与栏位", "カーソルとバー", "Cursor & Bars") }
+    if key == "lbl_tabbar_accent" { << tr3(loc, "标签栏位置", "タブ位置", "Tab Bar Position") }
+    if key == "lbl_profile" { << tr3(loc, "场景预设", "プロファイル", "Scene Profiles") }
+    if key == "lbl_shell_locale" { << tr3(loc, "默认 Shell 与界面语言", "既定シェルと言語", "Default Shell & Locale") }
+    if key == "lbl_toggles" { << tr3(loc, "交互与渲染开关", "動作と表示オプション", "Interaction Toggles") }
+    if key == "lbl_scrollbar_sb" { << tr3(loc, "滚动条与回滚行数", "スクロールバーと履歴行数", "Scrollbar & Scrollback") }
+    if key == "lbl_security_zle" { << tr3(loc, "安全策略与剪贴板 (OSC 52)", "セキュリティと OSC 52", "Security & OSC 52") }
+    if key == "lbl_zle" { << tr3(loc, "xush 与 ZLE 交互特性", "xush / ZLE 機能", "xush & ZLE Features") }
+    if key == "lbl_cfg_path" { << tr3(loc, "当前配置文件路径", "設定ファイルパス", "Active Config Path") }
+    if key == "btn_copy_path" { << tr3(loc, "复制路径", "コピー", "Copy") }
+    if key == "btn_save" { << tr3(loc, "保存至 config.xun", "設定を保存", "Save config.xun") }
+    if key == "saved_ok" { << tr3(loc, "已自动保存", "保存済み", "Saved") }
+    if key == "auto_saved" { << tr3(loc, "已自动保存", "自動保存済み", "Auto-saved") }
+    if key == "search_hint" { << tr3(loc, "搜索回滚与屏幕输出...", "出力を検索...", "Search terminal scrollback...") }
+    if key == "alt_screen" { << tr3(loc, "备屏 TUI", "代替画面", "ALT SCREEN") }
+    if key == "primary_screen" { << tr3(loc, "主屏", "標準画面", "PRIMARY") }
+    if key == "marks_label" { << tr3(loc, "标记", "マーク", "MARKS") }
+    if key == "broadcast_on" { << tr3(loc, "广播", "同報", "BCAST") }
+    if key == "zoomed_on" { << tr3(loc, "放大", "最大化", "ZOOM") }
+    if key == "readonly_on" { << tr3(loc, "只读", "ロック", "LOCKED") }
+    if key == "pin_on" { << tr3(loc, "置顶", "固定", "PIN") }
+    if key == "lbl_win_snap" { << tr3(loc, "窗口置顶与边缘吸附", "最前面固定と画面端吸着", "Window Pin & Edge Snap") }
+    if key == "btn_new" { << tr3(loc, "新建", "新規", "New") }
+    if key == "btn_delete" { << tr3(loc, "删除", "削除", "Delete") }
+    if key == "btn_reset_keys" { << tr3(loc, "恢复默认", "初期化", "Reset Defaults") }
+    if key == "lbl_opt_meta" { << tr3(loc, "Option 键行为", "Option キー動作", "Option Key Mode") }
+    if key == "opt_esc" { << tr3(loc, "发送 Esc+", "Esc+ 送信", "Esc+") }
+    if key == "opt_normal" { << tr3(loc, "普通字符", "通常入力", "Normal") }
+    if key == "lbl_timestamps" { << tr3(loc, "命令时间戳", "タイムスタンプ", "Timestamps") }
+    if key == "lbl_auto_close" { << tr3(loc, "退出自动关窗", "終了時に閉じる", "Auto-Close") }
+    if key == "lbl_confirm_paste" { << tr3(loc, "多行粘贴确认", "複数行ペースト確認", "Paste Guard") }
+    if key == "lbl_hex_editor" { << tr3(loc, "编辑十六进制颜色 (#RRGGBB, Enter应用)", "HEXカラー編集 (#RRGGBB, Enter適用)", "Edit #RRGGBB (Enter to apply)") }
+    if key == "lbl_core_colors" { << tr3(loc, "核心色槽", "基本カラー", "Core Slots") }
+    if key == "lbl_ansi_colors" { << tr3(loc, "ANSI 16 色", "ANSI 16 色", "ANSI 16 Colors") }
+    if key == "lbl_press_key" { << tr3(loc, "按下快捷键...", "キーを入力...", "Press chord...") }
+    if key == "ctx_copy" { << tr3(loc, "复制", "コピー", "Copy") }
+    if key == "ctx_copy_link" { << tr3(loc, "复制链接", "リンクをコピー", "Copy Link") }
+    if key == "ctx_paste" { << tr3(loc, "粘贴", "ペースト", "Paste") }
+    if key == "ctx_copy_out" { << tr3(loc, "复制上次输出", "直前の出力をコピー", "Copy Last Output") }
+    if key == "ctx_split_v" { << tr3(loc, "垂直分屏", "左右に分割", "Split Vertically") }
+    if key == "ctx_split_h" { << tr3(loc, "水平分屏", "上下に分割", "Split Horizontally") }
+    if key == "ctx_zoom" { << tr3(loc, "缩放当前窗格", "ペイン最大化", "Toggle Zoom") }
+    if key == "ctx_equalize" { << tr3(loc, "均分窗格比例", "ペイン均等化", "Equalize Splits") }
+    if key == "ctx_broadcast" { << tr3(loc, "广播输入", "同報入力", "Broadcast Input") }
+    if key == "ctx_readonly" { << tr3(loc, "锁定只读窗格", "読み取り専用", "Read-Only Pane") }
+    if key == "ctx_toolbelt" { << tr3(loc, "工具侧栏", "ツールベルト", "Toggle Toolbelt") }
+    if key == "ctx_new_tab" { << tr3(loc, "新建标签", "新規タブ", "New Tab") }
+    if key == "ctx_new_sys" { << tr3(loc, "新标签 (系统 Shell)", "新規タブ (システム)", "New Tab (System)") }
+    if key == "ctx_new_xush" { << tr3(loc, "新标签 (xush)", "新規タブ (xush)", "New Tab (xush)") }
+    if key == "ctx_inject" { << tr3(loc, "注入 Shell 集成", "シェル統合を注入", "Inject Shell Integration") }
+    if key == "ctx_export" { << tr3(loc, "导出会话记录", "ログを保存", "Export Transcript") }
+    if key == "ctx_clear" { << tr3(loc, "清屏", "クリア", "Clear Scrollback") }
+    if key == "ctx_pin" { << tr3(loc, "窗口置顶", "最前面に固定", "Always on Top") }
+    if key == "ctx_visor" { << tr3(loc, "顶部下拉吸附", "上部ドロワー吸着", "Top Visor Snap") }
+    if key == "ctx_settings" { << tr3(loc, "设置...", "設定...", "Settings...") }
+    if key == "ctx_close" { << tr3(loc, "关闭窗格", "ペインを閉じる", "Close Pane") }
+    if key == "paste_dlg_title" { << tr3(loc, "确认多行粘贴", "複数行ペースト確認", "Confirm Multi-line Paste") }
+    if key == "paste_dlg_hint" { << tr3(loc, "Enter 粘贴 | Tab 去换行 | Esc 取消", "Enter 貼付 | Tab 改行削除 | Esc 取消", "Enter Paste | Tab Strip Newlines | Esc Cancel") }
+    if key == "paste_dlg_lines" { << tr3(loc, "行内容即将发送到终端", "行を端末へ送信します", "lines will be sent to terminal") }
+    if key == "tb_title" { << tr3(loc, "工具侧栏", "ツールベルト", "Toolbelt") }
+    if key == "tb_marks" { << tr3(loc, "命令", "履歴", "Marks") }
+    if key == "tb_paste" { << tr3(loc, "剪贴", "貼付", "Paste") }
+    if key == "tb_actions" { << tr3(loc, "快捷", "操作", "Actions") }
+    if key == "tip_palette" { << tr3(loc, "命令面板", "コマンドパレット", "Command Palette") }
+    if key == "tip_pin" { << tr3(loc, "窗口置顶", "最前面に固定", "Always on Top") }
+    if key == "tip_snap" { << tr3(loc, "窗口吸附与分屏 · Shift 顶部下拉", "ウィンドウ吸着 · Shift 上部ドロワー", "Window Snap · Shift: Top Visor") }
+    if key == "tip_split" { << tr3(loc, "分屏 · Shift/右键 水平", "分割 · Shift/右クリック 水平", "Split · Shift/Right: Horiz") }
+    if key == "tip_split_v" { << tr3(loc, "垂直分屏", "左右分割", "Split Vertically") }
+    if key == "tip_split_h" { << tr3(loc, "水平分屏", "上下分割", "Split Horizontally") }
+    if key == "tip_search" { << tr3(loc, "搜索输出", "スクロール検索", "Find in Scrollback") }
+    if key == "tip_theme" { << tr3(loc, "切换主题", "テーマ切替", "Cycle Theme") }
+    if key == "tip_toolbelt" { << tr3(loc, "工具侧栏", "ツールベルト", "Toggle Toolbelt") }
+    if key == "tip_prefs" { << tr3(loc, "设置与自定义", "設定", "Settings") }
+    if key == "tip_new_tab" { << tr3(loc, "新建标签 · Shift 切换 Shell", "新規タブ · Shift シェル切替", "New Tab · Shift: Alt Shell") }
+    if key == "jump_bottom" { << tr3(loc, "回到最新输出", "最新へ戻る", "Jump to latest") }
     << key
 }

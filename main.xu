@@ -20,13 +20,23 @@ fn print_help() {
     println("Prompt (" + pcore.PROMPT_NAME_ZH + ") " + pcore.PROMPT_VERSION + " — " + pcore.PROMPT_BUNDLE_ID)
     println("Usage:")
     println("  prompt                                Launch interactive GPU/framebuffer terminal")
+    println("  prompt --config <path.xun>            Load and save configuration at explicit path")
     println("  prompt --shell <xush|system|/path>    Select in-process xush or native OS PTY shell")
-    println("  prompt --theme <name>                 Override theme (obsidian-dark|paper-light|dracula|nord|solarized-dark|gruvbox-dark)")
-    println("  prompt --profile <name>               Start with profile (default|coding|presentation|ops)")
+    println("  prompt --cwd <dir>                    Override initial working directory")
+    println("  prompt --theme <name>                 Override theme (obsidian-dark|paper-light|dracula|nord|solarized-dark|gruvbox-dark|tokyo-night|catppuccin-mocha)")
+    println("  prompt --profile <name>               Start with named profile (including custom [profile.<name>])")
     println("  prompt --chrome <full|compact|zen>    Override window chrome density")
+    println("  prompt --font-family <name|/path.ttf> Override monospace font family or TTF/OTF/TTC path")
     println("  prompt --font-size <10..36>           Override monospace font size")
-    println("  prompt --prefs                        Open with Appearance & UI Customization drawer visible")
+    println("  prompt --opacity <10..100>            Override terminal background opacity percentage")
+    println("  prompt --locale <zh-CN|en-US|ja-JP>   Override UI locale")
+    println("  prompt --window-size <WxH>            Override initial window dimensions (e.g. 1280x800)")
+    println("  prompt --pin | --always-on-top        Keep window pinned above other windows")
+    println("  prompt --visor                        Snap window to top drop-down visor")
+    println("  prompt --snap <mode>                  Snap window (top|bottom|left|right|tl|tr|bl|br|center|maximize)")
+    println("  prompt --prefs                        Open with Appearance & Behavior settings drawer visible")
     println("  prompt --palette                      Open with Command Palette (Cmd+Shift+P) visible")
+    println("  prompt --toolbelt                     Open with docked Toolbelt sidebar visible")
     println("  prompt --version                      Print version")
     println("  prompt --caps                         Print platform capability JSON")
     println("  prompt --smoke                        Run headless VT500 + Split-Pane + UI Customization self-test")
@@ -43,14 +53,17 @@ fn run_headless_or_smoke(
     is_smoke bool,
     open_prefs bool,
     open_palette bool,
+    open_toolbelt bool,
     shot_path &string,
     diag_path &string,
     init_cmd &string
 ) int {
-    $fonts := prend.font_context_new(cfg.font_size, !is_smoke)
-    $app := papp.app_new(pcore.DEF_WIN_W, pcore.DEF_WIN_H, cfg, "/tmp")
+    $fonts := prend.font_context_new_with_family(cfg.font_family + "", cfg.font_size, !is_smoke)
+    cwd := pcore.sel_s(cfg.startup_cwd.len > 0, plat.platform_expand_path(&cfg.startup_cwd), "/tmp")
+    $app := papp.app_new(cfg.window_width, cfg.window_height, cfg, cwd)
     app.prefs_open = open_prefs
     app.palette_open = open_palette
+    app.toolbelt_open = open_toolbelt
     $raster := plat.sw_raster_new(app.width, app.height)
 
     pi0 := app.active_pane_index()
@@ -155,7 +168,7 @@ fn run_xuos_native() int {
         }
     }
 
-    $fonts := prend.font_context_new(cfg.font_size, !is_smoke)
+    $fonts := prend.font_context_new_with_family(cfg.font_family + "", cfg.font_size, !is_smoke)
     $app := papp.app_new(fw, fh, cfg, "/tmp")
     $raster := plat.sw_raster_new(fw, fh)
     if raster.fb_va == u64(0) {
@@ -240,12 +253,26 @@ fn main() {
         <<
     }
 
-    $cfg := plat.platform_load_config()
     args := os.args()
+    // First pass: resolve explicit --config <path> before loading config.xun
+    $cfg_path_arg := ""
+    $ci := 1
+    while ci < args.len {
+        if args[ci] == "--config" && ci + 1 < args.len {
+            ni := ci + 1
+            cfg_path_arg = args[ni] + ""
+            ci += 1
+        }
+        ci += 1
+    }
+
+    $cfg := plat.platform_load_config_at(cfg_path_arg)
     $is_smoke := false
     $is_headless := false
+    $shell_explicit := false
     $open_prefs := false
     $open_palette := false
+    $open_toolbelt := false
     $shot_path := ""
     $diag_path := ""
     $init_cmd := ""
@@ -272,9 +299,27 @@ fn main() {
             open_prefs = true
         } else if a == "--palette" {
             open_palette = true
+        } else if a == "--toolbelt" {
+            open_toolbelt = true
+        } else if a == "--pin" || a == "--always-on-top" {
+            cfg.always_on_top = true
+        } else if a == "--visor" {
+            cfg.window_snap = pcore.SNAP_TOP
+        } else if a == "--snap" && i + 1 < args.len {
+            ni := i + 1
+            sm := pcore.parse_snap_mode(&args[ni])
+            if sm >= 0 { cfg.window_snap = sm }
+            i += 1
+        } else if a == "--config" && i + 1 < args.len {
+            i += 1
         } else if a == "--shell" && i + 1 < args.len {
             ni := i + 1
             cfg.shell_name = args[ni] + ""
+            shell_explicit = true
+            i += 1
+        } else if a == "--cwd" && i + 1 < args.len {
+            ni := i + 1
+            cfg.startup_cwd = args[ni] + ""
             i += 1
         } else if a == "--theme" && i + 1 < args.len {
             ni := i + 1
@@ -288,9 +333,31 @@ fn main() {
             ni := i + 1
             cfg.chrome_style = pcore.parse_chrome_style(&args[ni])
             i += 1
+        } else if a == "--font-family" && i + 1 < args.len {
+            ni := i + 1
+            cfg.font_family = args[ni] + ""
+            i += 1
         } else if a == "--font-size" && i + 1 < args.len {
             ni := i + 1
             cfg.font_size = pcore.clamp_i(pcore.parse_int_def(&args[ni], cfg.font_size), 10, 36)
+            i += 1
+        } else if a == "--opacity" && i + 1 < args.len {
+            ni := i + 1
+            cfg.background_opacity_pct = pcore.clamp_i(pcore.parse_int_def(&args[ni], cfg.background_opacity_pct), 10, 100)
+            i += 1
+        } else if a == "--locale" && i + 1 < args.len {
+            ni := i + 1
+            cfg.locale_tag = args[ni] + ""
+            cfg.locale_explicit = true
+            i += 1
+        } else if a == "--window-size" && i + 1 < args.len {
+            ni := i + 1
+            $ww := cfg.window_width
+            $wh := cfg.window_height
+            if pcore.parse_window_size_spec(&args[ni], $&ww, $&wh) {
+                cfg.window_width = ww
+                cfg.window_height = wh
+            }
             i += 1
         } else if a == "--screenshot" && i + 1 < args.len {
             ni := i + 1
@@ -310,19 +377,38 @@ fn main() {
     }
 
     if is_smoke || is_headless {
-        rc := run_headless_or_smoke(cfg, is_smoke, open_prefs, open_palette, &shot_path, &diag_path, &init_cmd)
+        if is_smoke && !shell_explicit {
+            cfg.shell_name = "xush"
+            cfg.shell_args = ""
+        }
+        rc := run_headless_or_smoke(cfg, is_smoke, open_prefs, open_palette, open_toolbelt, &shot_path, &diag_path, &init_cmd)
         if rc != 0 { <<< rc }
         <<
     }
 
-    $fonts := prend.font_context_new(cfg.font_size, true)
-    $app := papp.app_new(pcore.DEF_WIN_W, pcore.DEF_WIN_H, cfg, plat.platform_initial_cwd())
+    $fonts := prend.font_context_new_with_family(cfg.font_family + "", cfg.font_size, true)
+    init_cwd := pcore.sel_s(cfg.startup_cwd.len > 0, plat.platform_expand_path(&cfg.startup_cwd), plat.platform_initial_cwd())
+    $app := papp.app_new(cfg.window_width, cfg.window_height, cfg, init_cwd)
+    app.auto_persist = true
     app.prefs_open = open_prefs
     app.palette_open = open_palette
+    app.toolbelt_open = open_toolbelt
     $win := plat.host_desktop_window_empty()
     title := "令台 Prompt"
     if !plat.host_desktop_open($&win, &title, app.width, app.height) {
         <<< 1
+    }
+    plat.host_desktop_set_option_as_meta($&win, app.cfg.option_as_meta)
+    plat.host_desktop_set_magnetic_snap($&win, app.cfg.magnetic_snap)
+    if app.want_sync_pin {
+        app.want_sync_pin = false
+        plat.host_desktop_set_always_on_top($&win, app.cfg.always_on_top)
+    }
+    if app.pending_snap_mode >= 0 {
+        sm0 := app.pending_snap_mode
+        app.pending_snap_mode = -1
+        sr0 := plat.host_desktop_apply_snap($&win, sm0, app.cfg.window_width, app.cfg.window_height)
+        app.layout(sr0.w, sr0.h, &fonts)
     }
     $raster := plat.sw_raster_new(app.width, app.height)
     app.render($&raster, $&fonts)
@@ -331,6 +417,9 @@ fn main() {
     $req_exit := false
     $last_cur_shape := -1
     while !req_exit && !app.request_exit {
+        plat.host_desktop_set_option_as_meta($&win, app.cfg.option_as_meta)
+        plat.host_desktop_set_magnetic_snap($&win, app.cfg.magnetic_snap)
+        plat.host_desktop_set_allow_alt_chords($&win, (app.prefs_open && app.prefs_key_recording >= 0) || pcore.keybinds_use_bare_alt(&app.cfg.keys))
         evs := plat.host_desktop_poll_events($&win, $&req_exit)
         $dirty := app.tick()
         $off := 0
@@ -360,12 +449,14 @@ fn main() {
                 mods := (ev >> 16) & 0xFF
                 if app.handle_pointer_up(ex, ey, btn, mods, cw, ch) { dirty = true }
             } else if ek == 7 {
-                pi := app.active_pane_index()
-                if pi >= 0 && app.panes[pi].scroll_lines(ev) { dirty = true }
+                if app.handle_wheel(ex, ey, ev, win.last_key_mods, cw, ch) { dirty = true }
             } else if ek == 6 {
                 code := ev & 0xFFFF
                 mods := (ev >> 16) & 0xFF
+                is_rec := app.prefs_open && app.prefs_key_recording >= 0
+                is_alt_chord := !app.cfg.option_as_meta && (mods & pcore.MOD_ALT) != 0 && (is_rec || app.matches_any_workspace_chord(code, mods))
                 if app.handle_key_down(code, mods) { dirty = true }
+                if is_alt_chord { win.pending_text = []string{} }
             } else if ek == 8 {
                 $nw := app.width
                 $nh := app.height
@@ -373,6 +464,18 @@ fn main() {
                     plat.set_fb_size(nw, nh)
                     plat.set_fb_dpr(plat.host_desktop_pixel_scale(&win))
                     app.layout(nw, nh, &fonts)
+                    if app.cfg.window_snap == pcore.SNAP_NONE && !win.is_snapped && (nw != app.cfg.window_width || nh != app.cfg.window_height) {
+                        app.cfg.window_width = nw
+                        app.cfg.window_height = nh
+                        app.mark_config_changed()
+                    }
+                    app.needs_full_redraw = true
+                    dirty = true
+                }
+            } else if ek == 11 {
+                if app.cfg.window_snap != ev {
+                    app.cfg.window_snap = ev
+                    app.mark_config_changed()
                     app.needs_full_redraw = true
                     dirty = true
                 }
@@ -393,6 +496,37 @@ fn main() {
             }
             win.pending_text = []string{}
         }
+        if app.want_window_drag {
+            app.want_window_drag = false
+            plat.host_desktop_begin_window_drag($&win)
+        }
+        if app.want_window_minimize {
+            app.want_window_minimize = false
+            plat.host_desktop_minimize($&win)
+        }
+        if app.want_window_maximize {
+            app.want_window_maximize = false
+            _ := plat.host_desktop_toggle_maximize($&win)
+        }
+        if app.want_sync_pin {
+            app.want_sync_pin = false
+            plat.host_desktop_set_always_on_top($&win, app.cfg.always_on_top)
+        }
+        if app.pending_snap_mode >= 0 {
+            sm := app.pending_snap_mode
+            app.pending_snap_mode = -1
+            sr := plat.host_desktop_apply_snap($&win, sm, app.cfg.window_width, app.cfg.window_height)
+            app.layout(sr.w, sr.h, &fonts)
+            app.needs_full_redraw = true
+            dirty = true
+        }
+        if app.want_window_resize {
+            app.want_window_resize = false
+            plat.host_desktop_resize($&win, app.cfg.window_width, app.cfg.window_height)
+            app.layout(app.cfg.window_width, app.cfg.window_height, &fonts)
+            app.needs_full_redraw = true
+            dirty = true
+        }
         if dirty || app.needs_full_redraw {
             raster.reset_dirty()
             app.render($&raster, $&fonts)
@@ -408,6 +542,7 @@ fn main() {
             plat.platform_sleep_ms(8)
         }
     }
+    _ := app.flush_auto_save()
     for i in 0:app.panes.len {
         app.panes[i].close_session()
     }

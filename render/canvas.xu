@@ -4,7 +4,7 @@ pcore #prompt/core
 plat #prompt/platform
 pvt #prompt/vt
 
-pub const GUTTER_W = 14
+pub const GUTTER_W = 16
 pub const SCROLLBAR_W = 6
 
 pub struct PaneViewport {
@@ -13,6 +13,8 @@ pub struct PaneViewport {
     pub w int
     pub h int
     pub focused bool
+    pub read_only bool
+    pub search_case bool
 }
 
 pub struct PaneStyle {
@@ -21,8 +23,11 @@ pub struct PaneStyle {
     pub show_gutter bool
     pub scrollbar_mode int
     pub dim_inactive_pct int
+    pub bg_opacity_pct int
     pub bold_is_bright bool
     pub show_border bool
+    pub multi_pane bool
+    pub show_timestamps bool
 }
 
 pub fn pane_style_from_config(cfg &pcore.PromptConfig, multi_pane bool) PaneStyle {
@@ -32,18 +37,21 @@ pub fn pane_style_from_config(cfg &pcore.PromptConfig, multi_pane bool) PaneStyl
         show_gutter: cfg.show_semantic_gutter,
         scrollbar_mode: cfg.scrollbar_mode,
         dim_inactive_pct: pcore.sel_i(multi_pane, cfg.pane_dim_inactive_pct, 0),
+        bg_opacity_pct: pcore.clamp_i(cfg.background_opacity_pct, 10, 100),
         bold_is_bright: cfg.bold_is_bright,
-        show_border: multi_pane || cfg.chrome_style != pcore.CHROME_ZEN
+        show_border: multi_pane,
+        multi_pane: multi_pane,
+        show_timestamps: cfg.show_timestamps
     }
 }
 
 pub fn pane_left_inset(style &PaneStyle) int {
-    << pcore.sel_i(style.show_gutter, GUTTER_W, 0) + pcore.max_i(2, style.pad_x)
+    << pcore.sel_i(style.show_gutter, GUTTER_W, 0) + pcore.max_i(0, style.pad_x)
 }
 
 pub fn pane_right_inset(style &PaneStyle) int {
     sb := pcore.sel_i(style.scrollbar_mode == pcore.SCROLLBAR_NEVER, 0, SCROLLBAR_W + 2)
-    << sb + pcore.max_i(2, style.pad_x)
+    << sb + pcore.max_i(0, style.pad_x)
 }
 
 // Crisp geometric box-drawing & block elements so TUI borders connect seamlessly with 0px gaps.
@@ -154,6 +162,39 @@ fn cell_is_selected(grid &pvt.ScreenGrid, abs_row int, col int) bool {
     << true
 }
 
+fn mark_row_search_matches(row &pvt.TermRow, cols int, q_match &string, case_sensitive bool) []bool {
+    $mask := []bool{}
+    if q_match.len == 0 || row.cells.len == 0 { << mask }
+    $found := false
+    $c := 0
+    limit := pcore.min_i(cols, row.cells.len)
+    while c + q_match.len <= limit {
+        $ok := true
+        for j in 0:q_match.len {
+            $cp := row.cells[c + j].cp
+            if !case_sensitive && cp >= 65 && cp <= 90 { cp += 32 }
+            qb := (*q_match)[j] & 255
+            if cp != qb {
+                ok = false
+                <-
+            }
+        }
+        if ok {
+            if !found {
+                for _ in 0:limit { mask.push(false) }
+                found = true
+            }
+            for j in 0:q_match.len {
+                mask[c + j] = true
+            }
+            c += q_match.len
+        } else {
+            c += 1
+        }
+    }
+    << mask
+}
+
 pub fn render_terminal_pane(
     raster $&plat.SwRaster,
     fonts $&FontContext,
@@ -162,55 +203,74 @@ pub fn render_terminal_pane(
     vp &PaneViewport,
     style &PaneStyle,
     search_hit_abs int,
+    search_query &string,
     force_full bool
 ) {
     if vp.w <= 16 || vp.h <= 16 { << }
-    // Apply per-pane OSC 10/11/12 dynamic color overrides
+    // Apply per-pane OSC 4/10/11/12 dynamic color overrides
     $eff_theme := pcore.theme_clone(base_theme)
     if term.osc.dynamic_fg >= 0 { eff_theme.fg_rgb = term.osc.dynamic_fg }
     if term.osc.dynamic_bg >= 0 { eff_theme.canvas_bg = term.osc.dynamic_bg }
     if term.osc.dynamic_cursor >= 0 { eff_theme.cursor_rgb = term.osc.dynamic_cursor }
+    for ai in 0:16 {
+        if term.osc.dynamic_ansi[ai] >= 0 { eff_theme.ansi16[ai] = term.osc.dynamic_ansi[ai] }
+    }
+
+    bg_alpha := pcore.clamp_i((style.bg_opacity_pct * 255) / 100, 25, 255)
+    eff_canvas := eff_theme.canvas_bg
 
     cw := fonts.cell_w
     ch := fonts.cell_h
-    pad_top := pcore.max_i(2, style.pad_y)
+    pad_top := pcore.max_i(0, style.pad_y)
     grid_x0 := vp.x + pane_left_inset(style)
     grid_y0 := vp.y + pad_top
     cx1 := vp.x + vp.w - pcore.sel_i(style.scrollbar_mode == pcore.SCROLLBAR_NEVER, 2, SCROLLBAR_W + 2)
-    cy1 := vp.y + vp.h - 2
+    cy1 := vp.y + vp.h - pcore.max_i(0, style.pad_y)
 
     if force_full {
-        raster.fill_rect(vp.x, vp.y, vp.w, vp.h, eff_theme.canvas_bg)
+        if bg_alpha < 255 {
+            raster.fill_rect_rgba(vp.x, vp.y, vp.w, vp.h, eff_canvas, bg_alpha)
+        } else {
+            raster.fill_rect(vp.x, vp.y, vp.w, vp.h, eff_canvas)
+        }
     }
 
     base_abs := term.grid.viewport_abs_start()
     rows := term.grid.rows
     cols := term.grid.cols
+    q_match := pcore.sel_s(vp.search_case, *search_query + "", pcore.to_lower_ascii(search_query))
 
     for vis_r in 0:rows {
         row_y := grid_y0 + vis_r * ch
         if row_y + ch > vp.y + vp.h { <- }
         abs_r := base_abs + vis_r
-        $row := pvt.TermRow{cells: []pvt.Cell{}, dirty: false, wrapped: false, mark_kind: 0, mark_exit: 0, mark_dur_ms: 0}
-        if !term.grid.row_by_abs(abs_r, $&row) { -> }
+        if !term.grid.has_abs_row(abs_r) { -> }
+        row := term.grid.row_ref_by_abs(abs_r)
         is_cur_row := !term.grid.using_alt && term.grid.view_offset == 0 && vis_r == term.grid.cur_row
         is_alt_cur := term.grid.using_alt && vis_r == term.grid.cur_row
-        if !force_full && !row.dirty && !is_cur_row && !is_alt_cur && abs_r != search_hit_abs {
+        if !force_full && !row.dirty && !is_cur_row && !is_alt_cur && abs_r != search_hit_abs && q_match.len == 0 {
             ->
         }
-        row_bg := pcore.sel_i(abs_r == search_hit_abs, eff_theme.selection_bg, eff_theme.canvas_bg)
-        raster.fill_rect(vp.x + 1, row_y, vp.w - 2, ch, row_bg)
+        is_hit := abs_r == search_hit_abs
+        row_bg := pcore.sel_i(is_hit, eff_theme.selection_bg, eff_canvas)
+        if !is_hit && bg_alpha < 255 {
+            raster.fill_rect_rgba(vp.x, row_y, vp.w, ch, row_bg, bg_alpha)
+        } else {
+            raster.fill_rect(vp.x, row_y, vp.w, ch, row_bg)
+        }
 
-        // Optional OSC 133 Semantic Prompt Gutter Badge
+        // Refined OSC 133 Semantic Prompt Gutter Pill (separated cleanly from prompt glyphs)
         if style.show_gutter && row.mark_kind != pvt.MARK_NONE {
             $mcol := pcore.XU_SKY
             if row.mark_kind == pvt.MARK_DONE_OK { mcol = pcore.XU_SUCCESS }
             else if row.mark_kind == pvt.MARK_DONE_ERR { mcol = pcore.XU_BRAND_GLOW }
-            bx := vp.x + 4
-            by := row_y + (ch - 6) / 2
-            raster.fill_rect(bx, by, 6, 6, mcol)
+            bx := vp.x + 5
+            bh := pcore.clamp_i(ch - 6, 8, 12)
+            by := row_y + (ch - bh) / 2
+            raster.fill_round_rect(bx, by, 3, bh, 1, mcol)
         }
 
+        match_mask := mark_row_search_matches(row, cols, &q_match, vp.search_case)
         $c := 0
         while c < cols && c < row.cells.len {
             cell := row.cells[c]
@@ -224,19 +284,19 @@ pub fn render_terminal_pane(
             span_w := span_cols * cw
             if cell_x >= cx1 { <- }
 
-            is_bold := (cell.attrs & pvt.ATTR_BOLD) != 0
-            $fg_rgb := pvt.resolve_color_rgb(cell.fg, eff_theme.fg_rgb, &eff_theme, is_bold && style.bold_is_bright)
-            $bg_rgb := pvt.resolve_color_rgb(cell.bg, eff_theme.canvas_bg, &eff_theme, false)
-            if (cell.attrs & pvt.ATTR_INVERSE) != 0 {
-                tmp := fg_rgb
-                fg_rgb = bg_rgb
-                bg_rgb = tmp
-            }
-            if (cell.attrs & pvt.ATTR_DIM) != 0 { fg_rgb = pcore.dim_rgb(fg_rgb, bg_rgb) }
-            if (cell.attrs & pvt.ATTR_HIDDEN) != 0 { fg_rgb = bg_rgb }
-            ul_rgb := pcore.sel_i(cell.ul_color == pvt.COLOR_DEFAULT, fg_rgb, pvt.resolve_color_rgb(cell.ul_color, fg_rgb, &eff_theme, false))
+            $fg_rgb := 0
+            $bg_rgb := 0
+            $ul_rgb := 0
+            pvt.resolve_cell_colors(&cell, &eff_theme, eff_canvas, style.bold_is_bright, $&fg_rgb, $&bg_rgb, $&ul_rgb)
 
-            if cell_is_selected(&term.grid, abs_r, c) {
+            if c < match_mask.len && match_mask[c] {
+                if is_hit {
+                    bg_rgb = 0xD97706
+                    fg_rgb = 0xFFFFFF
+                } else {
+                    bg_rgb = pcore.blend_rgb(0xD97706, row_bg, 145)
+                }
+            } else if cell_is_selected(&term.grid, abs_r, c) {
                 bg_rgb = eff_theme.selection_bg
             }
             if bg_rgb != row_bg {
@@ -245,6 +305,7 @@ pub fn render_terminal_pane(
 
             if cell.cp > 32 {
                 if !try_draw_geometric_cell(raster, cell.cp, cell_x, row_y, span_w, ch, fg_rgb) {
+                    is_bold := (cell.attrs & pvt.ATTR_BOLD) != 0
                     is_italic := (cell.attrs & pvt.ATTR_ITALIC) != 0
                     fonts.draw_mono_cp(raster, cell.cp, cell_x, row_y, span_w, fg_rgb, is_bold, is_italic, grid_x0, grid_y0, cx1, cy1)
                 }
@@ -271,19 +332,28 @@ pub fn render_terminal_pane(
             c += span_cols
         }
 
-        if style.show_gutter && ((row.mark_kind == pvt.MARK_DONE_OK && row.mark_dur_ms >= 5) || row.mark_kind == pvt.MARK_DONE_ERR) {
+        show_badge := (style.show_gutter && ((row.mark_kind == pvt.MARK_DONE_OK && row.mark_dur_ms >= 5) || row.mark_kind == pvt.MARK_DONE_ERR)) || (style.show_timestamps && row.mark_kind != pvt.MARK_NONE)
+        if show_badge {
             $badge := str(row.mark_dur_ms) + "ms"
             $bcol := eff_theme.muted_rgb
             if row.mark_kind == pvt.MARK_DONE_ERR {
                 badge = "exit " + str(row.mark_exit)
                 bcol = pcore.XU_BRAND_GLOW
+            } else if row.mark_kind == pvt.MARK_DONE_OK {
+                badge = pcore.sel_s(style.show_timestamps, "ok " + str(row.mark_dur_ms) + "ms", str(row.mark_dur_ms) + "ms")
+                bcol = pcore.sel_i(style.show_timestamps, pcore.XU_SUCCESS, eff_theme.muted_rgb)
+            } else if style.show_timestamps {
+                badge = "L" + str(abs_r + 1)
             }
-            bw := fonts.ui_text_width(10.5, &badge) + 10
+            bw := fonts.ui_text_width(10.0, &badge) + 12
             bx := cx1 - bw - 4
             if bx > grid_x0 + 120 {
-                raster.fill_rect(bx, row_y + 2, bw, ch - 4, eff_theme.elevated_bg)
-                raster.draw_border(bx, row_y + 2, bw, ch - 4, eff_theme.border_rgb)
-                _ := fonts.draw_ui_text(raster, bx + 5, row_y + 3, 10.5, bcol, 240, false, &badge, bx, row_y, cx1, row_y + ch)
+                bh := pcore.max_i(14, ch - 4)
+                by := row_y + (ch - bh) / 2
+                raster.fill_round_rect(bx, by, bw, bh, 4, eff_theme.elevated_bg)
+                raster.draw_round_border(bx, by, bw, bh, 4, eff_theme.border_rgb)
+                ty := fonts.ui_box_text_y(by, bh, 10.0)
+                _ := fonts.draw_ui_text(raster, bx + 6, ty, 10.0, bcol, 245, false, &badge, bx + 2, by, cx1, by + bh)
             }
         }
     }
@@ -330,19 +400,39 @@ pub fn render_terminal_pane(
         off := pcore.clamp_i(term.grid.view_offset, 0, term.grid.scrollback.count)
         thumb_y := sb_y + ((sb_h - thumb_h) * (max_off - off)) / max_off
         tcol := pcore.sel_i(off > 0, pcore.XU_AMBER, eff_theme.border_rgb)
-        raster.fill_rect(sb_x, thumb_y, SCROLLBAR_W - 1, thumb_h, tcol)
+        raster.fill_round_rect(sb_x, thumb_y, SCROLLBAR_W - 1, thumb_h, 2, tcol)
     }
 
     // Inactive Split-Pane Dimming Veil (iTerm2 signature visual focus aid)
     if !vp.focused && style.dim_inactive_pct > 0 {
         veil_alpha := pcore.clamp_i((style.dim_inactive_pct * 255) / 100, 0, 170)
         veil_rgb := pcore.sel_i(eff_theme.is_dark, 0x050508, 0xCBD5E1)
-        raster.fill_rect_alpha(vp.x + 1, vp.y + 1, vp.w - 2, vp.h - 2, veil_rgb, veil_alpha)
+        raster.fill_rect_alpha(vp.x, vp.y, vp.w, vp.h, veil_rgb, veil_alpha)
     }
 
-    if style.show_border {
-        border_col := pcore.sel_i(vp.focused, eff_theme.accent_rgb, eff_theme.border_rgb)
-        raster.draw_border(vp.x, vp.y, vp.w, vp.h, border_col)
+    if vp.read_only && vp.w >= 48 && vp.h >= 32 {
+        lx := vp.x + vp.w - 32
+        ly := vp.y + 6
+        raster.fill_round_rect(lx, ly, 22, 18, 5, eff_theme.elevated_bg)
+        raster.draw_round_border(lx, ly, 22, 18, 5, pcore.XU_AMBER)
+        _ := fonts.draw_ui_icon(raster, lx + 1, ly + 1, 20, 16, 11.5, 0xE9A9, pcore.XU_AMBER, 245)
+    }
+
+    if !term.grid.using_alt && term.grid.view_offset > 0 && vp.w >= 140 && vp.h >= 64 {
+        sb_pill := "+" + str(term.grid.view_offset)
+        pw := fonts.ui_text_width(10.5, &sb_pill) + 26
+        px := vp.x + vp.w - pw - 14
+        py := vp.y + vp.h - 28
+        raster.draw_soft_shadow(px, py, pw, 22, 6)
+        raster.fill_round_rect(px, py, pw, 22, 6, eff_theme.elevated_bg)
+        raster.draw_round_border(px, py, pw, 22, 6, pcore.XU_AMBER)
+        _ := fonts.draw_ui_icon(raster, px + 4, py + 3, 14, 16, 11.0, 0xEA0D, pcore.XU_AMBER, 250)
+        pty_s := fonts.ui_box_text_y(py, 22, 10.5)
+        _ := fonts.draw_ui_text(raster, px + 20, pty_s, 10.5, pcore.XU_AMBER, 250, true, &sb_pill, px + 18, py + 1, px + pw - 4, py + 21)
+    }
+
+    if style.multi_pane && vp.focused && vp.w >= 32 {
+        raster.fill_rect(vp.x, vp.y, vp.w, 1, pcore.blend_rgb(eff_theme.accent_rgb, eff_theme.border_rgb, 110))
     }
     term.grid.clear_dirty_flags()
 }

@@ -7,6 +7,8 @@ pub struct HostDesktopWindow {
     pub active bool
     pub rgba_valid bool
     pub pending_text []string
+    pub last_key_mods int
+    pub is_snapped bool
 }
 
 static $g_fb_w int = pcore.DEF_WIN_W
@@ -59,7 +61,7 @@ pub fn host_clipboard_set(text &string) bool {
 }
 
 pub fn host_desktop_window_empty() HostDesktopWindow {
-    << HostDesktopWindow{active: false, rgba_valid: false, pending_text: []string{}}
+    << HostDesktopWindow{active: false, rgba_valid: false, pending_text: []string{}, last_key_mods: 0, is_snapped: false}
 }
 
 pub fn host_desktop_pixel_scale(h &HostDesktopWindow) int {
@@ -138,3 +140,39 @@ pub fn host_desktop_poll_events(h $&HostDesktopWindow, req_exit $&bool) string {
 pub fn platform_gpu_status() string { << "xuos-vmo" }
 
 pub fn platform_sleep_ms(ms int) { xuos_sleep_ms(ms) }
+
+pub fn host_desktop_set_option_as_meta(h $&HostDesktopWindow, on bool) {
+    _ := h
+    _ := on
+}
+
+pub fn host_desktop_set_allow_alt_chords(h $&HostDesktopWindow, on bool) {
+    _ := h
+    _ := on
+}
+
+pub fn host_desktop_resize(h $&HostDesktopWindow, w int, h_px int) {
+    _ := h
+    _ := w
+    _ := h_px
+}
+
+pub fn host_desktop_begin_window_drag(h $&HostDesktopWindow) { _ := h }
+
+pub fn host_desktop_has_native_traffic_lights() bool { << false }
+
+pub fn host_desktop_set_always_on_top(h $&HostDesktopWindow, on bool) {
+    _ := h
+    _ := on
+}
+
+pub fn host_desktop_set_magnetic_snap(h $&HostDesktopWindow, on bool) {
+    _ := h
+    _ := on
+}
+
+pub fn host_desktop_apply_snap(h $&HostDesktopWindow, mode int, pref_w int, pref_h int) pcore.WindowRect {
+    _ := h
+    _ := mode
+    << pcore.WindowRect{x: 0, y: 0, w: pref_w, h: pref_h}
+}

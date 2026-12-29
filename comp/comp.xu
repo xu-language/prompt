@@ -209,7 +209,7 @@ pub fn complete_line(env &psh.ShellEnv, line &string, cursor_byte int) Completio
     // 3) Smart subcommand completion for `ui`
     if cmd0 == "ui" {
         if words.len == 2 {
-            subs := ["accent", "bg", "chrome", "cursor", "dim", "fg", "font", "gap", "gutter", "help", "lineheight", "pad", "profile", "reset", "statusbar", "tabbar", "theme"]
+            subs := pcore.ui_subcommand_names()
             m := filter_by_prefix(&subs, &cur_tok)
             << CompletionResult{common_suffix: compute_common_suffix(cur_tok.len, &m, " "), replace_start: tok_start, replace_end: cpos, candidates: m}
         }
@@ -217,12 +217,37 @@ pub fn complete_line(env &psh.ShellEnv, line &string, cursor_byte int) Completio
             sub := words[1]
             $vals := []string{}
             if sub == "theme" { vals = pcore.builtin_theme_names() }
-            else if sub == "profile" { vals = ["coding", "default", "ops", "presentation"] }
+            else if sub == "profile" {
+                pcsv := env.get_var(&"PROMPT_PROFILES")
+                if pcsv.len > 0 {
+                    $pos := 0
+                    while pos < pcsv.len {
+                        $comma := pcore.index_of_byte(&pcsv, 44, pos)
+                        if comma < 0 { comma = pcsv.len }
+                        seg := pcsv[pos:comma]
+                        if seg.len > 0 { vals.push(seg) }
+                        pos = comma + 1
+                    }
+                }
+                if vals.len == 0 { vals = ["coding", "default", "ops", "presentation"] }
+            }
             else if sub == "chrome" { vals = ["compact", "full", "zen"] }
             else if sub == "tabbar" { vals = ["auto", "bottom", "hidden", "top"] }
             else if sub == "cursor" { vals = ["bar", "block", "underline"] }
-            else if sub == "gutter" || sub == "statusbar" { vals = ["off", "on"] }
-            else if sub == "bg" || sub == "fg" || sub == "accent" { vals = ["reset"] }
+            else if sub == "scrollbar" { vals = ["always", "auto", "never"] }
+            else if sub == "locale" { vals = ["en-US", "ja-JP", "zh-CN"] }
+            else if sub == "osc52" { vals = ["off", "read-write", "write-only"] }
+            else if sub == "shell" { vals = ["system", "xush"] }
+            else if sub == "font-family" { vals = ["JetBrains Mono", "Menlo", "Monaco", "SF Mono", "reset"] }
+            else if sub == "gutter" || sub == "statusbar" || sub == "blink" || sub == "bell" ||
+                    sub == "copy-select" || sub == "bold-bright" || sub == "paste-sanitize" ||
+                    sub == "highlight" || sub == "autosuggest" || sub == "option-meta" ||
+                    sub == "auto-close" || sub == "confirm-paste" || sub == "timestamps" ||
+                    sub == "welcome" || sub == "toolbelt" || sub == "readonly" { vals = ["off", "on"] }
+            else if sub == "pin" || sub == "magnetic-snap" { vals = ["off", "on", "toggle"] }
+            else if sub == "snap" { vals = ["bl", "bottom", "br", "center", "left", "maximize", "none", "restore", "right", "tl", "top", "tr", "visor"] }
+            else if sub == "bg" || sub == "fg" || sub == "cursor-color" || sub == "selection" ||
+                    sub == "accent" || sub == "title" { vals = ["reset"] }
             if vals.len > 0 {
                 m := filter_by_prefix(&vals, &cur_tok)
                 << CompletionResult{common_suffix: compute_common_suffix(cur_tok.len, &m, " "), replace_start: tok_start, replace_end: cpos, candidates: m}
@@ -234,6 +259,13 @@ pub fn complete_line(env &psh.ShellEnv, line &string, cursor_byte int) Completio
     if cmd0 == "git" && words.len == 2 {
         gsubs := ["add", "branch", "checkout", "clone", "commit", "diff", "fetch", "init", "log", "merge", "pull", "push", "rebase", "remote", "reset", "restore", "show", "stash", "status", "switch", "tag"]
         m := filter_by_prefix(&gsubs, &cur_tok)
+        << CompletionResult{common_suffix: compute_common_suffix(cur_tok.len, &m, " "), replace_start: tok_start, replace_end: cpos, candidates: m}
+    }
+
+    // 4b) Option flag completion for `ls`
+    if cmd0 == "ls" && pcore.starts_with(&cur_tok, "-") {
+        ls_opts := ["-1", "-A", "-S", "-a", "-d", "-h", "-l", "-la", "-lah", "-ld", "-lh", "-lht", "-ln", "-n", "-r", "-t"]
+        m := filter_by_prefix(&ls_opts, &cur_tok)
         << CompletionResult{common_suffix: compute_common_suffix(cur_tok.len, &m, " "), replace_start: tok_start, replace_end: cpos, candidates: m}
     }
 

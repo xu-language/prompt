@@ -10,7 +10,7 @@ pub const PROMPT_NAME_ZH = "令台"
 pub const DEF_WIN_W = 1120
 pub const DEF_WIN_H = 720
 pub const TITLEBAR_H = 38
-pub const TABBAR_H = 30
+pub const TABBAR_H = 34
 pub const STATUSBAR_H = 26
 
 pub const MOD_SHIFT = 1
@@ -27,6 +27,7 @@ pub const KEY_END = 0x106
 pub const KEY_PGUP = 0x107
 pub const KEY_PGDN = 0x108
 pub const KEY_DEL = 0x109
+pub const KEY_INS = 0x10A
 pub const KEY_F1 = 0x110
 pub const KEY_F5 = 0x114
 pub const KEY_F12 = 0x11B
@@ -348,4 +349,93 @@ pub fn sanitize_paste_text(raw &string, strip_newlines bool) string {
         i += 1
     }
     << out
+}
+
+// Split CLI argument string into tokens, honoring single/double quotes and backslash escapes.
+pub fn split_cli_args(raw &string) []string {
+    $out := []string{}
+    $cur := ""
+    $in_tok := false
+    $quote := 0
+    $i := 0
+    while i < raw.len {
+        b := (*raw)[i] & 255
+        if quote != 0 {
+            if b == 92 && quote == 34 && i + 1 < raw.len {
+                cur.push_byte((*raw)[i + 1] & 255)
+                i += 2
+                ->
+            }
+            if b == quote {
+                quote = 0
+                i += 1
+                ->
+            }
+            cur.push_byte(b)
+            i += 1
+            ->
+        }
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            if in_tok {
+                out.push(cur)
+                cur = ""
+                in_tok = false
+            }
+            i += 1
+            ->
+        }
+        if b == 34 || b == 39 {
+            quote = b
+            in_tok = true
+            i += 1
+            ->
+        }
+        if b == 92 && i + 1 < raw.len {
+            in_tok = true
+            cur.push_byte((*raw)[i + 1] & 255)
+            i += 2
+            ->
+        }
+        in_tok = true
+        cur.push_byte(b)
+        i += 1
+    }
+    if in_tok { out.push(cur) }
+    << out
+}
+
+// Extract a concise display name for a shell specification (e.g. "/bin/zsh" -> "zsh", "system" -> "shell").
+pub fn shell_display_name(shell_spec &string) string {
+    t := strings.trim_space(shell_spec)
+    low := to_lower_ascii(&t)
+    if low.len == 0 || low == "xush" || low == "inproc" || low == "builtin" { << "xush" }
+    if low == "system" { << "shell" }
+    $last_sep := -1
+    for i in 0:t.len {
+        c := t[i] & 255
+        if c == 47 || c == 92 { last_sep = i }
+    }
+    $name := t + ""
+    if last_sep >= 0 && last_sep + 1 < t.len {
+        name = t[last_sep + 1 : t.len]
+    }
+    if ends_with(&name, ".exe") && name.len > 4 {
+        name = name[0 : name.len - 4]
+    }
+    << sel_s(name.len > 0, name, "shell")
+}
+
+pub fn parse_window_size_spec(spec &string, out_w $&int, out_h $&int) bool {
+    low := to_lower_ascii(spec)
+    $sep := index_of_byte(&low, 120, 0) // 'x'
+    if sep < 0 { sep = index_of_byte(&low, 44, 0) } // ','
+    if sep <= 0 || sep + 1 >= low.len { << false }
+    ws := low[0:sep]
+    hs := low[sep + 1 : low.len]
+    w := parse_int_def(&ws, 0)
+    h := parse_int_def(&hs, 0)
+    if w < 480 || h < 320 { << false }
+    *out_w = clamp_i(w, 480, 8192)
+    *out_h = clamp_i(h, 320, 8192)
+    << true
 }

@@ -216,7 +216,7 @@ pub fn host_gpu_present_rgba(p $&HostGpuPresenter, rgba &[]u8, pw int, ph int) b
         << false
     }
     if !frame.has_image() { << true }
-    clear_c := gpu.Color{r: 0.039, g: 0.035, b: 0.051, a: 1.0}
+    clear_c := gpu.Color{r: 0.0, g: 0.0, b: 0.0, a: 0.0}
     $pass := frame.begin_render(gpu.CLEAR, clear_c, gpu.no_depth()) >>> (err) {
         _ := frame.close() >>> (e0) { << false }
         host_gpu_close(p)

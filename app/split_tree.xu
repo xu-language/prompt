@@ -1,0 +1,505 @@
+@prompt/app
+
+pcore #prompt/core
+plat #prompt/platform
+peng #prompt/engine
+prend #prompt/render
+
+pub const TOOLBELT_W = 260
+
+pub struct SplitNode {
+    pub is_leaf bool
+    pub pane_id int
+    pub vertical bool
+    pub ratio_permille int
+    pub left_idx int
+    pub right_idx int
+}
+
+struct LeafRect {
+    pane_id int
+    x int
+    y int
+    w int
+    h int
+}
+
+pub struct DividerHit {
+    pub node_idx int
+    pub vertical bool
+    pub x int
+    pub y int
+    pub w int
+    pub h int
+    pub parent_x int
+    pub parent_y int
+    pub parent_w int
+    pub parent_h int
+}
+
+pub struct TabWorkspace {
+    pub title string
+    pub custom_title bool
+    pub nodes []SplitNode
+    pub root_idx int
+    pub active_pane_id int
+    pub zoomed_pane_id int
+}
+
+fn find_leaf_node_idx(nodes &[]SplitNode, cur int, target_pid int) int {
+    if cur < 0 || cur >= nodes.len { << -1 }
+    if nodes[cur].is_leaf {
+        if nodes[cur].pane_id == target_pid { << cur }
+        << -1
+    }
+    l := find_leaf_node_idx(nodes, nodes[cur].left_idx, target_pid)
+    if l >= 0 { << l }
+    << find_leaf_node_idx(nodes, nodes[cur].right_idx, target_pid)
+}
+
+fn find_parent_of_node(nodes &[]SplitNode, cur int, child_idx int) int {
+    if cur < 0 || cur >= nodes.len || nodes[cur].is_leaf { << -1 }
+    if nodes[cur].left_idx == child_idx || nodes[cur].right_idx == child_idx { << cur }
+    l := find_parent_of_node(nodes, nodes[cur].left_idx, child_idx)
+    if l >= 0 { << l }
+    << find_parent_of_node(nodes, nodes[cur].right_idx, child_idx)
+}
+
+fn collect_tab_pane_ids(nodes &[]SplitNode, cur int, out $&[]int) {
+    if cur < 0 || cur >= nodes.len { << }
+    if nodes[cur].is_leaf {
+        out.push(nodes[cur].pane_id)
+        <<
+    }
+    collect_tab_pane_ids(nodes, nodes[cur].left_idx, out)
+    collect_tab_pane_ids(nodes, nodes[cur].right_idx, out)
+}
+
+fn collect_split_rects_and_dividers(
+    nodes &[]SplitNode,
+    idx int,
+    x int,
+    y int,
+    w int,
+    h int,
+    gap int,
+    out_rects $&[]LeafRect,
+    out_divs $&[]DividerHit
+) {
+    if idx < 0 || idx >= nodes.len { << }
+    nd := nodes[idx]
+    if nd.is_leaf {
+        out_rects.push(LeafRect{pane_id: nd.pane_id, x: x, y: y, w: w, h: h})
+        <<
+    }
+    hit_pad := pcore.max_i(6, gap + 4)
+    if nd.vertical {
+        w1 := pcore.max_i(80, ((w - gap) * nd.ratio_permille) / 1000)
+        w2 := pcore.max_i(80, w - gap - w1)
+        out_divs.push(DividerHit{
+            node_idx: idx,
+            vertical: true,
+            x: x + w1 - (hit_pad - gap) / 2,
+            y: y,
+            w: hit_pad,
+            h: h,
+            parent_x: x,
+            parent_y: y,
+            parent_w: w,
+            parent_h: h
+        })
+        collect_split_rects_and_dividers(nodes, nd.left_idx, x, y, w1, h, gap, out_rects, out_divs)
+        collect_split_rects_and_dividers(nodes, nd.right_idx, x + w1 + gap, y, w2, h, gap, out_rects, out_divs)
+    } else {
+        h1 := pcore.max_i(60, ((h - gap) * nd.ratio_permille) / 1000)
+        h2 := pcore.max_i(60, h - gap - h1)
+        out_divs.push(DividerHit{
+            node_idx: idx,
+            vertical: false,
+            x: x,
+            y: y + h1 - (hit_pad - gap) / 2,
+            w: w,
+            h: hit_pad,
+            parent_x: x,
+            parent_y: y,
+            parent_w: w,
+            parent_h: h
+        })
+        collect_split_rects_and_dividers(nodes, nd.left_idx, x, y, w, h1, gap, out_rects, out_divs)
+        collect_split_rects_and_dividers(nodes, nd.right_idx, x, y + h1 + gap, w, h2, gap, out_rects, out_divs)
+    }
+}
+
+pub fn (a &PromptApp) is_toolbelt_visible() bool {
+    << a.toolbelt_open && a.width >= 640
+}
+
+pub fn (a $&PromptApp) layout(w int, h int, fonts &prend.FontContext) {
+    a.width = pcore.clamp_i(w, 480, 8192)
+    a.height = pcore.clamp_i(h, 320, 8192)
+    a.dividers = []DividerHit{}
+    if a.tabs.len == 0 { << }
+    top_y := a.chrome_top_height()
+    bot_h := a.chrome_bottom_height()
+    body_h := pcore.max_i(80, a.height - top_y - bot_h)
+    body_w := pcore.max_i(160, a.width - pcore.sel_i(a.is_toolbelt_visible(), TOOLBELT_W, 0))
+    ti := a.active_tab
+    zpid := a.tabs[ti].zoomed_pane_id
+    cw := fonts.cell_w
+    ch := fonts.cell_h
+
+    if zpid > 0 && a.find_pane_index(zpid) >= 0 {
+        zpi := a.find_pane_index(zpid)
+        zstyle := prend.pane_style_from_config(&a.cfg, false)
+        a.panes[zpi].set_bounds(0, top_y, body_w, body_h, cw, ch, &zstyle)
+        <<
+    }
+
+    root_i := a.tabs[ti].root_idx
+    gap := pcore.clamp_i(a.cfg.pane_gap, 0, 12)
+    $rects := []LeafRect{}
+    $divs := []DividerHit{}
+    collect_split_rects_and_dividers(&a.tabs[ti].nodes, root_i, 0, top_y, body_w, body_h, gap, $&rects, $&divs)
+    a.dividers = divs
+    style := prend.pane_style_from_config(&a.cfg, rects.len > 1)
+    for i in 0:rects.len {
+        rc := rects[i]
+        pi := a.find_pane_index(rc.pane_id)
+        if pi >= 0 {
+            a.panes[pi].set_bounds(rc.x, rc.y, rc.w, rc.h, cw, ch, &style)
+        }
+    }
+}
+
+pub fn (a &PromptApp) all_tab_pane_ids(ti int) []int {
+    $ids := []int{}
+    if ti < 0 || ti >= a.tabs.len { << ids }
+    root_i := a.tabs[ti].root_idx
+    collect_tab_pane_ids(&a.tabs[ti].nodes, root_i, $&ids)
+    << ids
+}
+
+pub fn (a &PromptApp) visible_tab_pane_ids(ti int) []int {
+    if ti < 0 || ti >= a.tabs.len { << []int{} }
+    zpid := a.tabs[ti].zoomed_pane_id
+    if zpid > 0 && a.find_pane_index(zpid) >= 0 {
+        << [zpid]
+    }
+    << a.all_tab_pane_ids(ti)
+}
+
+pub fn (a $&PromptApp) toggle_pane_zoom() {
+    if a.tabs.len == 0 { << }
+    ti := a.active_tab
+    all := a.all_tab_pane_ids(ti)
+    if all.len <= 1 {
+        a.tabs[ti].zoomed_pane_id = 0
+        <<
+    }
+    if a.tabs[ti].zoomed_pane_id == a.tabs[ti].active_pane_id {
+        a.tabs[ti].zoomed_pane_id = 0
+    } else {
+        a.tabs[ti].zoomed_pane_id = a.tabs[ti].active_pane_id
+    }
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&PromptApp) split_active_pane(vertical bool) bool {
+    if a.tabs.len == 0 || a.panes.len >= 16 { << false }
+    ti := a.active_tab
+    a.tabs[ti].zoomed_pane_id = 0
+    root_i := a.tabs[ti].root_idx
+    act_pid := a.tabs[ti].active_pane_id
+    leaf_idx := find_leaf_node_idx(&a.tabs[ti].nodes, root_i, act_pid)
+    if leaf_idx < 0 { << false }
+    old_pid := a.tabs[ti].nodes[leaf_idx].pane_id
+    new_pid := a.next_pane_id
+    a.next_pane_id += 1
+    $cwd := a.active_cwd()
+    if (cwd.len == 0 || cwd == "/tmp") && a.cfg.startup_cwd.len > 0 && a.panes.len == 0 {
+        cwd = plat.platform_expand_path(&a.cfg.startup_cwd)
+    }
+    pane := peng.termview_new(new_pid, 60, 24, &a.cfg, cwd)
+    a.panes.push(pane)
+
+    left_node := SplitNode{is_leaf: true, pane_id: old_pid, vertical: true, ratio_permille: 500, left_idx: -1, right_idx: -1}
+    right_node := SplitNode{is_leaf: true, pane_id: new_pid, vertical: true, ratio_permille: 500, left_idx: -1, right_idx: -1}
+    li := a.tabs[ti].nodes.len
+    a.tabs[ti].nodes.push(left_node)
+    ri := a.tabs[ti].nodes.len
+    a.tabs[ti].nodes.push(right_node)
+
+    a.tabs[ti].nodes[leaf_idx] = SplitNode{
+        is_leaf: false,
+        pane_id: 0,
+        vertical: vertical,
+        ratio_permille: 500,
+        left_idx: li,
+        right_idx: ri
+    }
+    a.tabs[ti].active_pane_id = new_pid
+    a.sync_focus_flags()
+    a.needs_full_redraw = true
+    << true
+}
+
+pub fn (a $&PromptApp) new_tab_with_shell(shell_name string) {
+    if a.tabs.len >= 12 { << }
+    pid := a.next_pane_id
+    a.next_pane_id += 1
+    $cwd := a.active_cwd()
+    if (cwd.len == 0 || cwd == "/tmp") && a.cfg.startup_cwd.len > 0 && a.panes.len == 0 {
+        cwd = plat.platform_expand_path(&a.cfg.startup_cwd)
+    }
+    old_sh := a.cfg.shell_name + ""
+    old_args := a.cfg.shell_args + ""
+    a.cfg.shell_name = shell_name + ""
+    if pcore.to_lower_ascii(&a.cfg.shell_name) == "xush" {
+        a.cfg.shell_args = ""
+    }
+    base_title := pcore.shell_display_name(&a.cfg.shell_name)
+    pane := peng.termview_new(pid, 100, 28, &a.cfg, cwd)
+    a.cfg.shell_name = old_sh
+    a.cfg.shell_args = old_args
+    a.panes.push(pane)
+    node := SplitNode{is_leaf: true, pane_id: pid, vertical: true, ratio_permille: 500, left_idx: -1, right_idx: -1}
+    a.tabs.push(TabWorkspace{
+        title: base_title + " #" + str(a.tabs.len + 1),
+        custom_title: false,
+        nodes: [node],
+        root_idx: 0,
+        active_pane_id: pid,
+        zoomed_pane_id: 0
+    })
+    a.active_tab = a.tabs.len - 1
+    a.sync_focus_flags()
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&PromptApp) new_tab() {
+    a.new_tab_with_shell(a.cfg.shell_name + "")
+}
+
+pub fn (a $&PromptApp) cycle_tab(delta int) {
+    n := a.tabs.len
+    if n <= 1 { << }
+    $next := a.active_tab + pcore.sel_i(delta < 0, -1, 1)
+    if next < 0 { next = n - 1 }
+    else if next >= n { next = 0 }
+    a.active_tab = next
+    a.sync_focus_flags()
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&PromptApp) close_tab_at(ti int) bool {
+    if ti < 0 || ti >= a.tabs.len { << false }
+    pids := a.all_tab_pane_ids(ti)
+    for k in 0:pids.len {
+        pidx := a.find_pane_index(pids[k])
+        if pidx >= 0 { a.panes[pidx].close_session() }
+    }
+    if a.tabs.len <= 1 {
+        a.request_exit = true
+        << true
+    }
+    $new_tabs := []TabWorkspace{}
+    for i in 0:a.tabs.len {
+        if i != ti {
+            $ncopy := []SplitNode{}
+            for ni in 0:a.tabs[i].nodes.len { ncopy.push(a.tabs[i].nodes[ni]) }
+            new_tabs.push(TabWorkspace{
+                title: a.tabs[i].title + "",
+                custom_title: a.tabs[i].custom_title,
+                nodes: ncopy,
+                root_idx: a.tabs[i].root_idx,
+                active_pane_id: a.tabs[i].active_pane_id,
+                zoomed_pane_id: a.tabs[i].zoomed_pane_id
+            })
+        }
+    }
+    a.tabs = new_tabs
+    a.active_tab = pcore.clamp_i(a.active_tab, 0, a.tabs.len - 1)
+    a.tab_rename_idx = -1
+    a.sync_focus_flags()
+    a.needs_full_redraw = true
+    << true
+}
+
+pub fn (a $&PromptApp) close_pane_by_id(ti int, pid int) bool {
+    if ti < 0 || ti >= a.tabs.len { << false }
+    pi := a.find_pane_index(pid)
+    if pi >= 0 { a.panes[pi].close_session() }
+    ids := a.all_tab_pane_ids(ti)
+    if ids.len <= 1 {
+        << a.close_tab_at(ti)
+    }
+    root_i := a.tabs[ti].root_idx
+    leaf_idx := find_leaf_node_idx(&a.tabs[ti].nodes, root_i, pid)
+    parent_idx := find_parent_of_node(&a.tabs[ti].nodes, root_i, leaf_idx)
+    if parent_idx >= 0 {
+        sib_idx := pcore.sel_i(a.tabs[ti].nodes[parent_idx].left_idx == leaf_idx,
+                               a.tabs[ti].nodes[parent_idx].right_idx,
+                               a.tabs[ti].nodes[parent_idx].left_idx)
+        sib_node := a.tabs[ti].nodes[sib_idx]
+        a.tabs[ti].nodes[parent_idx] = sib_node
+    }
+    if a.tabs[ti].zoomed_pane_id == pid { a.tabs[ti].zoomed_pane_id = 0 }
+    rem_ids := a.all_tab_pane_ids(ti)
+    if rem_ids.len > 0 && a.tabs[ti].active_pane_id == pid {
+        a.tabs[ti].active_pane_id = rem_ids[0]
+    }
+    a.sync_focus_flags()
+    a.needs_full_redraw = true
+    << true
+}
+
+pub fn (a $&PromptApp) close_active_pane_or_tab() bool {
+    if a.tabs.len == 0 { << false }
+    ti := a.active_tab
+    << a.close_pane_by_id(ti, a.tabs[ti].active_pane_id)
+}
+
+pub fn (a $&PromptApp) cycle_pane_focus_dir(delta int) {
+    if a.tabs.len == 0 { << }
+    ti := a.active_tab
+    ids := a.all_tab_pane_ids(ti)
+    if ids.len <= 1 { << }
+    cur := a.tabs[ti].active_pane_id
+    $cur_i := 0
+    for i in 0:ids.len {
+        if ids[i] == cur {
+            cur_i = i
+            <-
+        }
+    }
+    $next_i := cur_i + pcore.sel_i(delta < 0, -1, 1)
+    if next_i < 0 { next_i = ids.len - 1 }
+    else if next_i >= ids.len { next_i = 0 }
+    next := ids[next_i]
+    a.tabs[ti].active_pane_id = next
+    if a.tabs[ti].zoomed_pane_id > 0 {
+        a.tabs[ti].zoomed_pane_id = next
+    }
+    a.sync_focus_flags()
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&PromptApp) cycle_pane_focus() {
+    a.cycle_pane_focus_dir(1)
+}
+
+pub fn (a $&PromptApp) focus_pane_direction(dx int, dy int) bool {
+    if a.tabs.len == 0 { << false }
+    ti := a.active_tab
+    ids := a.visible_tab_pane_ids(ti)
+    if ids.len <= 1 { << false }
+    api := a.active_pane_index()
+    if api < 0 { << false }
+    acx := a.panes[api].x + a.panes[api].w / 2
+    acy := a.panes[api].y + a.panes[api].h / 2
+    $best_pid := -1
+    $best_score := 1000000000
+    for i in 0:ids.len {
+        pid := ids[i]
+        pi := a.find_pane_index(pid)
+        if pi < 0 || pi == api { -> }
+        cx := a.panes[pi].x + a.panes[pi].w / 2
+        cy := a.panes[pi].y + a.panes[pi].h / 2
+        ddx := cx - acx
+        ddy := cy - acy
+        $valid := false
+        $primary := 0
+        $sec := 0
+        if dx < 0 && ddx < 0 { valid = true primary = -ddx sec = pcore.sel_i(ddy < 0, -ddy, ddy) }
+        else if dx > 0 && ddx > 0 { valid = true primary = ddx sec = pcore.sel_i(ddy < 0, -ddy, ddy) }
+        else if dy < 0 && ddy < 0 { valid = true primary = -ddy sec = pcore.sel_i(ddx < 0, -ddx, ddx) }
+        else if dy > 0 && ddy > 0 { valid = true primary = ddy sec = pcore.sel_i(ddx < 0, -ddx, ddx) }
+        if valid {
+            score := primary + sec * 3
+            if score < best_score {
+                best_score = score
+                best_pid = pid
+            }
+        }
+    }
+    if best_pid > 0 {
+        a.tabs[ti].active_pane_id = best_pid
+        a.sync_focus_flags()
+        a.needs_full_redraw = true
+        << true
+    }
+    << false
+}
+
+pub fn (a $&PromptApp) equalize_tab_splits() {
+    if a.tabs.len == 0 { << }
+    ti := a.active_tab
+    for ni in 0:a.tabs[ti].nodes.len {
+        if !a.tabs[ti].nodes[ni].is_leaf {
+            a.tabs[ti].nodes[ni].ratio_permille = 500
+        }
+    }
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&PromptApp) swap_active_pane() {
+    if a.tabs.len == 0 { << }
+    ti := a.active_tab
+    ids := a.all_tab_pane_ids(ti)
+    if ids.len <= 1 { << }
+    act_pid := a.tabs[ti].active_pane_id
+    $other_pid := ids[0]
+    for i in 0:ids.len {
+        if ids[i] == act_pid {
+            if i + 1 < ids.len { other_pid = ids[i + 1] }
+            else { other_pid = ids[0] }
+            <-
+        }
+    }
+    root_i := a.tabs[ti].root_idx
+    l1 := find_leaf_node_idx(&a.tabs[ti].nodes, root_i, act_pid)
+    l2 := find_leaf_node_idx(&a.tabs[ti].nodes, root_i, other_pid)
+    if l1 >= 0 && l2 >= 0 && l1 != l2 {
+        a.tabs[ti].nodes[l1].pane_id = other_pid
+        a.tabs[ti].nodes[l2].pane_id = act_pid
+        a.needs_full_redraw = true
+    }
+}
+
+pub fn (a $&PromptApp) duplicate_active_tab() {
+    pi := a.active_pane_index()
+    sh := pcore.sel_s(pi >= 0 && a.panes[pi].pty.is_external(), "system", "xush")
+    a.new_tab_with_shell(sh)
+}
+
+pub fn (a $&PromptApp) move_active_tab(delta int) {
+    n := a.tabs.len
+    if n <= 1 || delta == 0 { << }
+    cur := a.active_tab
+    tgt := cur + pcore.sel_i(delta < 0, -1, 1)
+    if tgt < 0 || tgt >= n { << }
+    $c_nodes := []SplitNode{}
+    for i in 0:a.tabs[cur].nodes.len { c_nodes.push(a.tabs[cur].nodes[i]) }
+    $t_nodes := []SplitNode{}
+    for i in 0:a.tabs[tgt].nodes.len { t_nodes.push(a.tabs[tgt].nodes[i]) }
+    cur_copy := TabWorkspace{
+        title: a.tabs[cur].title + "",
+        custom_title: a.tabs[cur].custom_title,
+        nodes: c_nodes,
+        root_idx: a.tabs[cur].root_idx,
+        active_pane_id: a.tabs[cur].active_pane_id,
+        zoomed_pane_id: a.tabs[cur].zoomed_pane_id
+    }
+    tgt_copy := TabWorkspace{
+        title: a.tabs[tgt].title + "",
+        custom_title: a.tabs[tgt].custom_title,
+        nodes: t_nodes,
+        root_idx: a.tabs[tgt].root_idx,
+        active_pane_id: a.tabs[tgt].active_pane_id,
+        zoomed_pane_id: a.tabs[tgt].zoomed_pane_id
+    }
+    a.tabs[cur] = tgt_copy
+    a.tabs[tgt] = cur_copy
+    a.active_tab = tgt
+    a.needs_full_redraw = true
+}

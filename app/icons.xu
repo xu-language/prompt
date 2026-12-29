@@ -1,0 +1,473 @@
+@prompt/app
+
+pcore #prompt/core
+plat #prompt/platform
+prend #prompt/render
+
+// Verified XuIcons Regular v2.0.0 codepoints from bundled assets/icons.ttf.
+pub const ICON_PIN_VEC = -10
+pub const ICON_BOLT = 0xE90F
+pub const ICON_TERMINAL = 0xE931
+pub const ICON_CODE = 0xE941
+pub const ICON_TERMINAL_BOX = 0xE943
+pub const ICON_CURSOR = 0xE94B
+pub const ICON_SELECTION = 0xE94C
+pub const ICON_SPLIT_V = 0xE950
+pub const ICON_SPLIT_H = 0xE951
+pub const ICON_LAYERS = 0xE952
+pub const ICON_REFRESH = 0xE960
+pub const ICON_SHIELD_CHECK = 0xE971
+pub const ICON_GLOBE = 0xE97E
+pub const ICON_BROADCAST = 0xE98D
+pub const ICON_LINK = 0xE989
+pub const ICON_COLUMNS = 0xE9A0
+pub const ICON_ROWS = 0xE9A1
+pub const ICON_LOCK = 0xE9A9
+pub const ICON_UNLOCK = 0xE9AA
+pub const ICON_KEY = 0xE9AB
+pub const ICON_EXPAND = 0xE9DC
+pub const ICON_COMPRESS = 0xE9DD
+pub const ICON_MONITOR = 0xE9DF
+pub const ICON_KEYBOARD = 0xE9E4
+pub const ICON_SUN = 0xE9F4
+pub const ICON_MOON = 0xE9F5
+pub const ICON_PALETTE = 0xE9F6
+pub const ICON_CONTRAST = 0xE9F7
+pub const ICON_SPARKLES = 0xE9FA
+pub const ICON_BOOKMARK = 0xEA02
+pub const ICON_GRID = 0xEA08
+pub const ICON_CHEVRON_UP = 0xEA0C
+pub const ICON_CHEVRON_DOWN = 0xEA0D
+pub const ICON_CHEVRON_LEFT = 0xEA0E
+pub const ICON_CHEVRON_RIGHT = 0xEA0F
+pub const ICON_ARROW_UP = 0xEA14
+pub const ICON_ARROW_DOWN = 0xEA15
+pub const ICON_ARROW_LEFT = 0xEA16
+pub const ICON_ARROW_RIGHT = 0xEA17
+pub const ICON_UNDO = 0xEA1C
+pub const ICON_SWAP_H = 0xEA1E
+pub const ICON_CHECK = 0xEA20
+pub const ICON_CHECK_CIRCLE = 0xEA21
+pub const ICON_CLOSE = 0xEA22
+pub const ICON_ALERT_TRIANGLE = 0xEA26
+pub const ICON_INFO_CIRCLE = 0xEA28
+pub const ICON_BELL = 0xEA2B
+pub const ICON_CLOCK = 0xEA2E
+pub const ICON_SEARCH = 0xEA34
+pub const ICON_EDIT = 0xEA40
+pub const ICON_TRASH = 0xEA42
+pub const ICON_CLIPBOARD_CHECK = 0xEA45
+pub const ICON_COPY = 0xEA46
+pub const ICON_PASTE = 0xEA47
+pub const ICON_SAVE = 0xEA49
+pub const ICON_SETTINGS = 0xEA4A
+pub const ICON_SLIDERS = 0xEA4B
+pub const ICON_ACTIVITY = 0xEA5D
+pub const ICON_DASHBOARD = 0xEA61
+pub const ICON_PLUS = 0xEA63
+pub const ICON_MINUS = 0xEA64
+pub const ICON_MAGNET = 0xEA71
+
+pub fn draw_ui_or_vec_icon(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    x int,
+    y int,
+    w int,
+    h int,
+    px f64,
+    icon_cp int,
+    active bool,
+    col int,
+    alpha int
+) {
+    if icon_cp == ICON_PIN_VEC {
+        raster.draw_vec_pin(x + w / 2, y + h / 2, active, col)
+        <<
+    }
+    _ := fonts.draw_ui_icon(raster, x, y, w, h, px, icon_cp, col, alpha)
+}
+
+pub fn rect_contains(px int, py int, x int, y int, w int, h int) bool {
+    << px >= x && px < x + w && py >= y && py < y + h
+}
+
+pub fn contrast_fg_on(rgb int) int {
+    luma := (((rgb >> 16) & 255) * 3 + ((rgb >> 8) & 255) * 6 + (rgb & 255)) / 10
+    << pcore.sel_i(luma > 150, 0x0F172A, 0xFFFFFF)
+}
+
+pub fn draw_icon_only_btn_hov(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    x int,
+    y int,
+    w int,
+    h int,
+    bg int,
+    hov_bg int,
+    bdr int,
+    hov_bdr int,
+    fg int,
+    hovered bool,
+    icon_cp int,
+    icon_px f64
+) {
+    eff_bg := pcore.sel_i(hovered, hov_bg, bg)
+    eff_bdr := pcore.sel_i(hovered, hov_bdr, bdr)
+    if eff_bg >= 0 {
+        raster.fill_round_rect(x, y, w, h, 6, eff_bg)
+    }
+    if eff_bdr >= 0 {
+        raster.draw_round_border(x, y, w, h, 6, eff_bdr)
+    }
+    draw_ui_or_vec_icon(raster, fonts, x + 1, y + 1, w - 2, h - 2, icon_px, icon_cp, hovered, fg, 248)
+}
+
+pub fn draw_chrome_icon_btn(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    x int,
+    y int,
+    w int,
+    h int,
+    active bool,
+    hovered bool,
+    icon_cp int,
+    icon_px f64
+) {
+    $bg := -1
+    $bdr := -1
+    $fg := theme.muted_rgb
+    if active {
+        bg = pcore.blend_rgb(theme.accent_rgb, theme.elevated_bg, pcore.sel_i(theme.is_dark, 64, 38))
+        bdr = theme.accent_rgb
+        fg = theme.accent_rgb
+    } else if hovered {
+        bg = pcore.blend_rgb(theme.accent_rgb, theme.elevated_bg, pcore.sel_i(theme.is_dark, 38, 22))
+        bdr = theme.border_rgb
+        fg = theme.fg_rgb
+    }
+    if bg >= 0 { raster.fill_round_rect(x, y, w, h, 6, bg) }
+    if bdr >= 0 { raster.draw_round_border(x, y, w, h, 6, bdr) }
+    draw_ui_or_vec_icon(raster, fonts, x + 1, y + 1, w - 2, h - 2, icon_px, icon_cp, active, fg, 248)
+}
+
+pub fn draw_icon_only_btn(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    x int,
+    y int,
+    w int,
+    h int,
+    bg int,
+    bdr int,
+    fg int,
+    icon_cp int,
+    icon_px f64
+) {
+    draw_icon_only_btn_hov(raster, fonts, x, y, w, h, bg, bg, bdr, bdr, fg, false, icon_cp, icon_px)
+}
+
+pub fn draw_styled_icon_btn_ex(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    x int,
+    y int,
+    w int,
+    h int,
+    rad int,
+    bg int,
+    bdr int,
+    icon_col int,
+    fg int,
+    bold bool,
+    icon_cp int,
+    label string
+) {
+    if bg >= 0 {
+        raster.fill_round_rect(x, y, w, h, rad, bg)
+    }
+    if bdr >= 0 {
+        raster.draw_round_border(x, y, w, h, rad, bdr)
+    }
+    if label.len == 0 && icon_cp != 0 {
+        draw_ui_or_vec_icon(raster, fonts, x + 1, y + 1, w - 2, h - 2, 12.5, icon_cp, bold, icon_col, 250)
+        <<
+    }
+    ty := fonts.ui_box_text_y(y, h, 11.0)
+    if icon_cp != 0 {
+        icon_w := 13
+        gap := 5
+        avail_txt := pcore.max_i(8, w - icon_w - gap - 10)
+        disp := fonts.ellipsize_ui_text(11.0, &label, avail_txt)
+        tw := fonts.ui_text_width(11.0, &disp)
+        total_w := icon_w + gap + tw
+        sx := x + pcore.max_i(5, (w - total_w) / 2)
+        draw_ui_or_vec_icon(raster, fonts, sx, y + 1, icon_w, h - 2, 11.5, icon_cp, bold, icon_col, 248)
+        _ := fonts.draw_ui_text(raster, sx + icon_w + gap, ty, 11.0, fg, 252, bold, &disp, sx + icon_w + 2, y + 1, x + w - 4, y + h - 1)
+        <<
+    }
+    disp := fonts.ellipsize_ui_text(11.0, &label, pcore.max_i(8, w - 10))
+    tw := fonts.ui_text_width(11.0, &disp)
+    tx := x + pcore.max_i(4, (w - tw) / 2)
+    _ := fonts.draw_ui_text(raster, tx, ty, 11.0, fg, 252, bold, &disp, x + 3, y + 1, x + w - 3, y + h - 1)
+}
+
+pub fn draw_styled_icon_btn(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    x int,
+    y int,
+    w int,
+    h int,
+    bg int,
+    bdr int,
+    fg int,
+    bold bool,
+    icon_cp int,
+    label string
+) {
+    draw_styled_icon_btn_ex(raster, fonts, x, y, w, h, 6, bg, bdr, fg, fg, bold, icon_cp, label)
+}
+
+pub fn draw_pref_icon_btn_hov(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    x int,
+    y int,
+    w int,
+    h int,
+    active bool,
+    hovered bool,
+    icon_cp int,
+    label string
+) {
+    $bg := theme.surface_bg
+    $bdr := theme.border_rgb
+    $icon_col := theme.muted_rgb
+    $fg := theme.fg_rgb
+    if active {
+        tint_a := pcore.sel_i(theme.is_dark, 56, 34)
+        bg = pcore.blend_rgb(theme.accent_rgb, theme.surface_bg, tint_a)
+        bdr = theme.accent_rgb
+        icon_col = theme.accent_rgb
+        fg = theme.fg_rgb
+        if hovered {
+            bg = pcore.blend_rgb(theme.accent_rgb, theme.surface_bg, tint_a + 18)
+        }
+    } else if hovered {
+        bg = pcore.blend_rgb(theme.accent_rgb, theme.surface_bg, pcore.sel_i(theme.is_dark, 28, 18))
+        bdr = pcore.blend_rgb(theme.accent_rgb, theme.border_rgb, 140)
+        icon_col = theme.fg_rgb
+    }
+    draw_styled_icon_btn_ex(raster, fonts, x, y, w, h, 6, bg, bdr, icon_col, fg, active, icon_cp, label)
+}
+
+pub fn draw_pref_icon_btn(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    x int,
+    y int,
+    w int,
+    h int,
+    active bool,
+    icon_cp int,
+    label string
+) {
+    draw_pref_icon_btn_hov(raster, fonts, theme, x, y, w, h, active, false, icon_cp, label)
+}
+
+pub fn ui_btn(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    hx int,
+    hy int,
+    x int,
+    y int,
+    w int,
+    h int,
+    active bool,
+    icon_cp int,
+    label string
+) {
+    draw_pref_icon_btn_hov(raster, fonts, theme, x, y, w, h, active, rect_contains(hx, hy, x, y, w, h), icon_cp, label)
+}
+
+pub fn ui_primary_btn(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    hx int,
+    hy int,
+    x int,
+    y int,
+    w int,
+    h int,
+    icon_cp int,
+    label string
+) {
+    hov := rect_contains(hx, hy, x, y, w, h)
+    bg := pcore.sel_i(hov, pcore.blend_rgb(0xFFFFFF, theme.accent_rgb, 36), theme.accent_rgb)
+    fg := contrast_fg_on(theme.accent_rgb)
+    draw_styled_icon_btn_ex(raster, fonts, x, y, w, h, 6, bg, -1, fg, fg, true, icon_cp, label)
+}
+
+pub fn ui_seg_tab(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    hx int,
+    hy int,
+    x int,
+    y int,
+    w int,
+    h int,
+    active bool,
+    icon_cp int,
+    label string
+) {
+    hov := rect_contains(hx, hy, x, y, w, h)
+    $bg := -1
+    $bdr := -1
+    $ic := theme.muted_rgb
+    $fg := theme.muted_rgb
+    if active {
+        bg = pcore.blend_rgb(theme.accent_rgb, theme.elevated_bg, pcore.sel_i(theme.is_dark, 44, 24))
+        bdr = pcore.blend_rgb(theme.accent_rgb, theme.border_rgb, 185)
+        ic = theme.accent_rgb
+        fg = theme.fg_rgb
+    } else if hov {
+        bg = theme.surface_bg
+        ic = theme.fg_rgb
+        fg = theme.fg_rgb
+    }
+    draw_styled_icon_btn_ex(raster, fonts, x, y, w, h, 5, bg, bdr, ic, fg, active, icon_cp, label)
+}
+
+pub fn ui_stepper(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    hx int,
+    hy int,
+    x int,
+    y int,
+    w int,
+    h int,
+    highlight bool,
+    icon_cp int,
+    text string
+) {
+    hov_l := rect_contains(hx, hy, x, y, 28, h)
+    hov_c := rect_contains(hx, hy, x + 28, y, w - 56, h)
+    hov_r := rect_contains(hx, hy, x + w - 28, y, 28, h)
+    outer_bdr := pcore.sel_i(highlight, theme.accent_rgb, theme.border_rgb)
+    raster.fill_round_rect(x, y, w, h, 6, theme.surface_bg)
+    if highlight {
+        tint_a := pcore.sel_i(theme.is_dark, 46, 26)
+        raster.fill_rect(x + 28, y + 1, pcore.max_i(0, w - 56), h - 2, pcore.blend_rgb(theme.accent_rgb, theme.surface_bg, tint_a))
+    } else if hov_c {
+        raster.fill_rect(x + 28, y + 1, pcore.max_i(0, w - 56), h - 2, pcore.blend_rgb(theme.accent_rgb, theme.surface_bg, 22))
+    }
+    if hov_l {
+        raster.fill_round_rect(x + 1, y + 1, 27, h - 2, 5, pcore.blend_rgb(theme.accent_rgb, theme.surface_bg, 36))
+    }
+    if hov_r {
+        raster.fill_round_rect(x + w - 28, y + 1, 27, h - 2, 5, pcore.blend_rgb(theme.accent_rgb, theme.surface_bg, 36))
+    }
+    div_col := pcore.sel_i(highlight, pcore.blend_rgb(theme.accent_rgb, theme.border_rgb, 140), theme.border_rgb)
+    raster.fill_rect(x + 28, y + 4, 1, h - 8, div_col)
+    raster.fill_rect(x + w - 28, y + 4, 1, h - 8, div_col)
+    raster.draw_round_border(x, y, w, h, 6, outer_bdr)
+    _ := fonts.draw_ui_icon(raster, x + 1, y + 1, 26, h - 2, 11.0, ICON_MINUS, pcore.sel_i(hov_l, theme.fg_rgb, theme.muted_rgb), 248)
+    _ := fonts.draw_ui_icon(raster, x + w - 27, y + 1, 26, h - 2, 11.0, ICON_PLUS, pcore.sel_i(hov_r, theme.fg_rgb, theme.muted_rgb), 248)
+    c_ic := pcore.sel_i(highlight, theme.accent_rgb, theme.muted_rgb)
+    draw_styled_icon_btn_ex(raster, fonts, x + 28, y, w - 56, h, 0, -1, -1, c_ic, theme.fg_rgb, highlight, icon_cp, text)
+}
+
+pub fn stepper_hit(mx int, my int, x int, y int, w int, h int) int {
+    if !rect_contains(mx, my, x, y, w, h) { << -99 }
+    if mx < x + 28 { << -1 }
+    if mx >= x + w - 28 { << 1 }
+    << 0
+}
+
+pub fn draw_keycap_badge(
+    raster $&plat.SwRaster,
+    fonts $&prend.FontContext,
+    theme &pcore.TermTheme,
+    right_x int,
+    row_y int,
+    row_h int,
+    text &string
+) int {
+    if text.len == 0 { << right_x }
+    bh := pcore.clamp_i(row_h - 8, 16, 20)
+    by := row_y + (row_h - bh) / 2
+    tw := fonts.ui_text_width(10.0, text)
+    bw := tw + 12
+    bx := right_x - bw
+    raster.fill_round_rect(bx, by, bw, bh, 4, theme.surface_bg)
+    raster.draw_round_border(bx, by, bw, bh, 4, theme.border_rgb)
+    ty := fonts.ui_box_text_y(by, bh, 10.0)
+    _ := fonts.draw_ui_text(raster, bx + 6, ty, 10.0, theme.muted_rgb, 235, false, text, bx + 2, by, bx + bw - 2, by + bh)
+    << bx
+}
+
+pub fn palette_action_icon(act_id &string) int {
+    if *act_id == "toggle_pin" { << ICON_PIN_VEC }
+    if *act_id == "toggle_magnetic_snap" { << ICON_MAGNET }
+    if *act_id == "snap:top" { << ICON_ARROW_UP }
+    if *act_id == "snap:bottom" { << ICON_ARROW_DOWN }
+    if *act_id == "snap:left" { << ICON_ARROW_LEFT }
+    if *act_id == "snap:right" { << ICON_ARROW_RIGHT }
+    if *act_id == "snap:center" || *act_id == "snap:restore" { << ICON_GRID }
+    if *act_id == "snap:maximize" { << ICON_EXPAND }
+    if *act_id == "copy_sel" { << ICON_COPY }
+    if *act_id == "paste_clip" { << ICON_PASTE }
+    if *act_id == "split_v" { << ICON_SPLIT_V }
+    if *act_id == "split_h" { << ICON_SPLIT_H }
+    if *act_id == "zoom_pane" { << ICON_EXPAND }
+    if *act_id == "broadcast" { << ICON_BROADCAST }
+    if *act_id == "equalize_splits" { << ICON_COLUMNS }
+    if *act_id == "swap_panes" { << ICON_SWAP_H }
+    if *act_id == "toggle_readonly" { << ICON_LOCK }
+    if *act_id == "toggle_toolbelt" { << ICON_DASHBOARD }
+    if *act_id == "new_tab" || *act_id == "duplicate_tab" { << ICON_PLUS }
+    if *act_id == "new_tab_system" || *act_id == "toggle_shell" { << ICON_TERMINAL }
+    if *act_id == "new_tab_xush" { << ICON_TERMINAL_BOX }
+    if *act_id == "respawn_pane" || *act_id == "reset_ui" || *act_id == "hard_reset" { << ICON_REFRESH }
+    if *act_id == "inject_shell_int" { << ICON_BOLT }
+    if *act_id == "paste_history_latest" { << ICON_PASTE }
+    if *act_id == "next_tab" || *act_id == "move_tab_right" { << ICON_CHEVRON_RIGHT }
+    if *act_id == "prev_tab" || *act_id == "move_tab_left" { << ICON_CHEVRON_LEFT }
+    if *act_id == "close_pane" { << ICON_CLOSE }
+    if *act_id == "copy_last_out" { << ICON_CLIPBOARD_CHECK }
+    if *act_id == "copy_config_path" || *act_id == "toggle_copy_select" { << ICON_COPY }
+    if *act_id == "jump_prev_mark" { << ICON_CHEVRON_UP }
+    if *act_id == "jump_next_mark" { << ICON_CHEVRON_DOWN }
+    if *act_id == "open_prefs" { << ICON_SLIDERS }
+    if *act_id == "open_prefs_appearance" { << ICON_MONITOR }
+    if *act_id == "open_prefs_profiles" { << ICON_LAYERS }
+    if *act_id == "open_prefs_colors" { << ICON_PALETTE }
+    if *act_id == "open_prefs_keys" { << ICON_KEYBOARD }
+    if *act_id == "toggle_timestamps" { << ICON_CLOCK }
+    if *act_id == "save_config" || *act_id == "export_transcript" { << ICON_SAVE }
+    if *act_id == "toggle_blink" { << ICON_CURSOR }
+    if *act_id == "toggle_bell" { << ICON_BELL }
+    if *act_id == "toggle_highlight" || *act_id == "cycle_font" { << ICON_CODE }
+    if *act_id == "toggle_autosuggest" { << ICON_SPARKLES }
+    if *act_id == "clear_sb" { << ICON_TRASH }
+    if pcore.starts_with(act_id, "theme:") { << ICON_PALETTE }
+    if pcore.starts_with(act_id, "profile:") { << ICON_LAYERS }
+    if pcore.starts_with(act_id, "chrome:") { << ICON_MONITOR }
+    if pcore.starts_with(act_id, "tabbar:") { << ICON_ROWS }
+    if pcore.starts_with(act_id, "opacity:") { << ICON_CONTRAST }
+    if pcore.starts_with(act_id, "locale:") { << ICON_GLOBE }
+    << ICON_TERMINAL
+}

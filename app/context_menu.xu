@@ -1,0 +1,258 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+prend #prompt/render
+
+const CTX_W = 264
+const CTX_ROW_H = 26
+const CTX_COUNT = 13
+
+pub fn context_menu_bounds(app &PromptApp, out_x $&int, out_y $&int, out_w $&int, out_h $&int) {
+    mw := CTX_W
+    mh := CTX_COUNT * CTX_ROW_H + 12
+    mx := pcore.clamp_i(app.ctx_menu_x, 8, pcore.max_i(8, app.width - mw - 8))
+    my := pcore.clamp_i(app.ctx_menu_y, 8, pcore.max_i(8, app.height - mh - 8))
+    *out_x = mx
+    *out_y = my
+    *out_w = mw
+    *out_h = mh
+}
+
+fn ctx_item_label(app &PromptApp, idx int) string {
+    loc := app.locale
+    if idx == 0 {
+        if app.ctx_menu_link.len > 0 { << pi18n.tr(loc, "ctx_copy_link") }
+        << pi18n.tr(loc, "ctx_copy")
+    }
+    if idx == 1 { << pi18n.tr(loc, "ctx_paste") }
+    if idx == 2 { << pi18n.tr(loc, "ctx_copy_out") }
+    if idx == 3 { << pi18n.tr(loc, "ctx_split_v") }
+    if idx == 4 { << pi18n.tr(loc, "ctx_split_h") }
+    if idx == 5 { << pi18n.tr(loc, "ctx_zoom") }
+    if idx == 6 { << pi18n.tr(loc, "ctx_new_tab") }
+    if idx == 7 { << pi18n.tr(loc, "ctx_toolbelt") }
+    if idx == 8 { << pi18n.tr(loc, "ctx_clear") }
+    if idx == 9 { << pi18n.tr(loc, "ctx_pin") }
+    if idx == 10 { << pi18n.tr(loc, "ctx_visor") }
+    if idx == 11 { << pi18n.tr(loc, "ctx_settings") }
+    << pi18n.tr(loc, "ctx_close")
+}
+
+fn ctx_item_action_id(idx int) string {
+    if idx == 0 { << "copy_sel" }
+    if idx == 1 { << "paste_clip" }
+    if idx == 2 { << "copy_last_out" }
+    if idx == 3 { << "split_v" }
+    if idx == 4 { << "split_h" }
+    if idx == 5 { << "zoom_pane" }
+    if idx == 6 { << "new_tab" }
+    if idx == 7 { << "toggle_toolbelt" }
+    if idx == 8 { << "clear_sb" }
+    if idx == 9 { << "toggle_pin" }
+    if idx == 10 { << "snap:top" }
+    if idx == 11 { << "open_prefs" }
+    << "close_pane"
+}
+
+fn ctx_item_shortcut_hint(app &PromptApp, idx int) string {
+    is_mac := xu_target_os() == plat.PLAT_MACOS
+    k := &app.cfg.keys
+    if idx == 0 {
+        if app.ctx_menu_link.len > 0 { << "" }
+        << pcore.format_key_chord_display(k.copy, is_mac)
+    }
+    if idx == 1 { << pcore.format_key_chord_display(k.paste, is_mac) }
+    if idx == 2 { << pcore.format_key_chord_display(k.copy_output, is_mac) }
+    if idx == 3 { << pcore.format_key_chord_display(k.split_v, is_mac) }
+    if idx == 4 { << pcore.format_key_chord_display(k.split_h, is_mac) }
+    if idx == 5 { << pcore.format_key_chord_display(k.zoom_pane, is_mac) }
+    if idx == 6 { << pcore.format_key_chord_display(k.new_tab, is_mac) }
+    if idx == 7 { << pcore.format_key_chord_display(k.toolbelt, is_mac) }
+    if idx == 8 { << pcore.format_key_chord_display(k.clear, is_mac) }
+    if idx == 9 { << pcore.format_key_chord_display(k.pin, is_mac) }
+    if idx == 10 { << pcore.format_key_chord_display(k.visor, is_mac) }
+    if idx == 11 { << pcore.format_key_chord_display(k.prefs, is_mac) }
+    << pcore.format_key_chord_display(k.close_pane, is_mac)
+}
+
+pub fn render_context_menu(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp) {
+    $mx := 0
+    $my := 0
+    $mw := 0
+    $mh := 0
+    context_menu_bounds(app, $&mx, $&my, $&mw, $&mh)
+    th := &app.theme
+    pi := app.active_pane_index()
+    has_sel := pi >= 0 && app.panes[pi].term.grid.sel_active
+
+    raster.draw_soft_shadow(mx, my, mw, mh, 8)
+    raster.fill_round_rect(mx, my, mw, mh, 8, th.elevated_bg)
+    raster.draw_round_border(mx, my, mw, mh, 8, th.border_rgb)
+
+    for i in 0:CTX_COUNT {
+        ry := my + 6 + i * CTX_ROW_H
+        if i == 3 || i == 6 || i == 9 || i == 12 {
+            raster.fill_rect(mx + 12, ry - 1, mw - 24, 1, pcore.blend_rgb(th.border_rgb, th.elevated_bg, 190))
+        }
+        hov := rect_contains(app.hover_x, app.hover_y, mx + 5, ry, mw - 10, CTX_ROW_H)
+        disabled := i == 0 && app.ctx_menu_link.len == 0 && !has_sel
+        if hov && !disabled {
+            raster.fill_round_rect(mx + 5, ry + 1, mw - 10, CTX_ROW_H - 2, 5, th.selection_bg)
+        }
+        lbl := ctx_item_label(app, i)
+        act_id := ctx_item_action_id(i)
+        $ic := palette_action_icon(&act_id)
+        if i == 0 && app.ctx_menu_link.len > 0 { ic = ICON_LINK }
+        else if i == 7 && app.toolbelt_open { ic = ICON_CHECK }
+        else if i == 10 && app.cfg.window_snap == pcore.SNAP_TOP { ic = ICON_CHECK }
+        $icol := th.muted_rgb
+        if i == 12 { icol = pcore.XU_BRAND_GLOW }
+        else if i == 0 && app.ctx_menu_link.len > 0 { icol = pcore.XU_SKY }
+        else if (i == 7 && app.toolbelt_open) || (i == 9 && app.cfg.always_on_top) || (i == 10 && app.cfg.window_snap == pcore.SNAP_TOP) { icol = th.accent_rgb }
+        else if hov && !disabled { icol = th.fg_rgb }
+        draw_ui_or_vec_icon(raster, fonts, mx + 12, ry + 3, 16, CTX_ROW_H - 6, 12.0, ic, i == 9 && app.cfg.always_on_top, icol, pcore.sel_i(disabled, 130, 245))
+        $col := th.fg_rgb
+        if i == 12 { col = pcore.XU_BRAND_GLOW }
+        else if disabled { col = th.muted_rgb }
+        hint := ctx_item_shortcut_hint(app, i)
+        hx_left := draw_keycap_badge(raster, fonts, th, mx + mw - 10, ry, CTX_ROW_H, &hint)
+        disp_lbl := fonts.ellipsize_ui_text(11.5, &lbl, pcore.max_i(40, hx_left - (mx + 38)))
+        ty_c := fonts.ui_box_text_y(ry, CTX_ROW_H, 11.5)
+        _ := fonts.draw_ui_text(raster, mx + 34, ty_c, 11.5, col, pcore.sel_i(disabled, 150, 250), i == 12 || (i == 0 && app.ctx_menu_link.len > 0), &disp_lbl, mx + 30, ry + 1, hx_left - 4, ry + CTX_ROW_H - 1)
+    }
+}
+
+pub fn execute_context_menu_item(app $&PromptApp, idx int) {
+    link := app.ctx_menu_link + ""
+    app.ctx_menu_open = false
+    app.ctx_menu_link = ""
+    if idx == 0 && link.len > 0 {
+        _ := plat.host_clipboard_set(&link)
+        app.show_toast("Link Copied", link)
+        app.needs_full_redraw = true
+        <<
+    }
+    act_id := ctx_item_action_id(idx)
+    execute_palette_action(app, &act_id)
+    app.needs_full_redraw = true
+}
+
+pub fn handle_context_menu_click(app $&PromptApp, px int, py int) bool {
+    $mx := 0
+    $my := 0
+    $mw := 0
+    $mh := 0
+    context_menu_bounds(app, $&mx, $&my, $&mw, $&mh)
+    if !rect_contains(px, py, mx, my, mw, mh) {
+        app.ctx_menu_open = false
+        app.ctx_menu_link = ""
+        app.needs_full_redraw = true
+        << true
+    }
+    idx := (py - (my + 6)) / CTX_ROW_H
+    if idx >= 0 && idx < CTX_COUNT {
+        execute_context_menu_item(app, idx)
+    } else {
+        app.ctx_menu_open = false
+        app.ctx_menu_link = ""
+        app.needs_full_redraw = true
+    }
+    << true
+}
+
+pub fn paste_dialog_bounds(win_w int, win_h int, out_x $&int, out_y $&int, out_w $&int, out_h $&int) {
+    dw := pcore.min_i(480, win_w - 40)
+    dh := 184
+    *out_w = dw
+    *out_h = dh
+    *out_x = (win_w - dw) / 2
+    *out_y = pcore.max_i(48, (win_h - dh) / 2)
+}
+
+pub fn render_paste_confirm_dialog(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp) {
+    raster.fill_rect_alpha(0, 0, app.width, app.height, 0x000000, 145)
+    $dx := 0
+    $dy := 0
+    $dw := 0
+    $dh := 0
+    paste_dialog_bounds(app.width, app.height, $&dx, $&dy, $&dw, $&dh)
+    th := &app.theme
+    loc := app.locale
+
+    raster.draw_soft_shadow(dx, dy, dw, dh, 10)
+    raster.fill_round_rect(dx, dy, dw, dh, 10, th.elevated_bg)
+    raster.draw_round_border(dx, dy, dw, dh, 10, pcore.blend_rgb(pcore.XU_AMBER, th.border_rgb, 160))
+    raster.fill_round_rect(dx, dy, dw, 34, 10, th.surface_bg)
+    raster.fill_rect(dx, dy + 24, dw, 10, th.surface_bg)
+    raster.fill_rect(dx, dy + 33, dw, 1, th.border_rgb)
+    _ := fonts.draw_ui_icon(raster, dx + 12, dy + 6, 18, 22, 13.5, ICON_ALERT_TRIANGLE, pcore.XU_AMBER, 250)
+    ttl := pi18n.tr(loc, "paste_dlg_title")
+    ty_t := fonts.ui_box_text_y(dy, 34, 12.0)
+    _ := fonts.draw_ui_text(raster, dx + 34, ty_t, 12.0, pcore.XU_AMBER, 255, true, &ttl, dx + 32, dy + 2, dx + dw - 34, dy + 32)
+    cls_hov := rect_contains(app.hover_x, app.hover_y, dx + dw - 28, dy + 6, 22, 22)
+    draw_chrome_icon_btn(raster, fonts, th, dx + dw - 28, dy + 6, 22, 22, false, cls_hov, ICON_CLOSE, 11.0)
+
+    msg := str(app.paste_dlg_lines) + " " + pi18n.tr(loc, "paste_dlg_lines")
+    _ := fonts.draw_ui_text(raster, dx + 16, dy + 44, 12.0, th.fg_rgb, 255, false, &msg, dx + 12, dy + 40, dx + dw - 12, dy + 64)
+
+    $preview := app.paste_dlg_text + ""
+    if preview.len > 62 { preview = preview[0:62] + "…" }
+    $clean_prev := ""
+    for i in 0:preview.len {
+        b := preview[i] & 255
+        if b == 10 || b == 13 { clean_prev = clean_prev + " / " }
+        else { clean_prev.push_byte(b) }
+    }
+    raster.fill_round_rect(dx + 16, dy + 70, dw - 32, 34, 6, th.canvas_bg)
+    raster.draw_round_border(dx + 16, dy + 70, dw - 32, 34, 6, th.border_rgb)
+    ty_pv := fonts.ui_box_text_y(dy + 70, 34, 11.0)
+    disp_pv := fonts.ellipsize_ui_text(11.0, &clean_prev, dw - 48)
+    _ := fonts.draw_ui_text(raster, dx + 24, ty_pv, 11.0, th.muted_rgb, 240, false, &disp_pv, dx + 20, dy + 72, dx + dw - 24, dy + 102)
+
+    hint := pi18n.tr(loc, "paste_dlg_hint")
+    _ := fonts.draw_ui_text(raster, dx + 16, dy + 114, 10.5, th.muted_rgb, 230, false, &hint, dx + 12, dy + 110, dx + dw - 12, dy + 130)
+
+    bw := (dw - 52) / 3
+    by := dy + 138
+    ui_btn(raster, fonts, th, app.hover_x, app.hover_y, dx + 16, by, bw, 30, false, ICON_CLOSE, pi18n.tr3(loc, "取消 (Esc)", "取消 (Esc)", "Cancel (Esc)"))
+
+    sx := dx + 26 + bw
+    shov := rect_contains(app.hover_x, app.hover_y, sx, by, bw, 30)
+    draw_styled_icon_btn_ex(raster, fonts, sx, by, bw, 30, 6, pcore.sel_i(shov, pcore.blend_rgb(pcore.XU_SKY, th.surface_bg, 45), pcore.blend_rgb(pcore.XU_SKY, th.surface_bg, 22)), pcore.XU_SKY, pcore.XU_SKY, th.fg_rgb, true, ICON_SWAP_H, pi18n.tr3(loc, "去换行 (Tab)", "改行削除", "Strip Lines"))
+
+    px_b := dx + 36 + bw * 2
+    ui_primary_btn(raster, fonts, th, app.hover_x, app.hover_y, px_b, by, bw, 30, ICON_PASTE, pi18n.tr3(loc, "粘贴 (Enter)", "貼付 (Enter)", "Paste (Enter)"))
+}
+
+pub fn handle_paste_dialog_click(app $&PromptApp, px int, py int) bool {
+    $dx := 0
+    $dy := 0
+    $dw := 0
+    $dh := 0
+    paste_dialog_bounds(app.width, app.height, $&dx, $&dy, $&dw, $&dh)
+    if !rect_contains(px, py, dx, dy, dw, dh) {
+        app.paste_dlg_open = false
+        app.needs_full_redraw = true
+        << true
+    }
+    if py <= dy + 32 && px >= dx + dw - 30 {
+        app.paste_dlg_open = false
+        app.needs_full_redraw = true
+        << true
+    }
+    by := dy + 138
+    if py >= by && py <= by + 30 {
+        bw := (dw - 52) / 3
+        if px >= dx + 16 && px < dx + 16 + bw {
+            app.paste_dlg_open = false
+            app.needs_full_redraw = true
+        } else if px >= dx + 26 + bw && px < dx + 26 + bw * 2 {
+            app.commit_paste_dialog(true)
+        } else if px >= dx + 36 + bw * 2 && px < dx + 36 + bw * 3 {
+            app.commit_paste_dialog(false)
+        }
+    }
+    << true
+}

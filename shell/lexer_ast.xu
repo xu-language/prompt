@@ -24,6 +24,7 @@ pub struct ShellToken {
     pub kind int
     pub text string
     pub quoted bool
+    pub assign_eq bool
 }
 
 pub struct RedirSpec {
@@ -195,23 +196,29 @@ fn expand_dollar_at(env $&ShellEnv, src &string, idx_in int, out_next $&int) str
     << "$"
 }
 
+fn flush_word_tok(toks $&[]ShellToken, cur $&string, in_word $&bool, was_quoted $&bool, assign_eq $&bool) {
+    if *in_word {
+        toks.push(ShellToken{kind: TOK_WORD, text: *cur + "", quoted: *was_quoted, assign_eq: *assign_eq})
+        *cur = ""
+        *in_word = false
+        *was_quoted = false
+        *assign_eq = false
+    }
+}
+
 pub fn tokenize_and_expand(env $&ShellEnv, line &string) []ShellToken {
     $toks := []ShellToken{}
     $cur := ""
     $in_word := false
     $was_quoted := false
+    $assign_eq := false
     $i := 0
     n := line.len
 
     while i < n {
         c := (*line)[i] & 255
         if c == 32 || c == 9 {
-            if in_word {
-                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
-                cur = ""
-                in_word = false
-                was_quoted = false
-            }
+            flush_word_tok($&toks, $&cur, $&in_word, $&was_quoted, $&assign_eq)
             i += 1
             ->
         }
@@ -220,83 +227,58 @@ pub fn tokenize_and_expand(env $&ShellEnv, line &string) []ShellToken {
         }
         // Redirection and control operators when unquoted
         if c == 124 { // '|' or '||'
-            if in_word {
-                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
-                cur = ""
-                in_word = false
-                was_quoted = false
-            }
+            flush_word_tok($&toks, $&cur, $&in_word, $&was_quoted, $&assign_eq)
             if i + 1 < n && ((*line)[i + 1] & 255) == 124 {
-                toks.push(ShellToken{kind: TOK_OR, text: "||", quoted: false})
+                toks.push(ShellToken{kind: TOK_OR, text: "||", quoted: false, assign_eq: false})
                 i += 2
             } else {
-                toks.push(ShellToken{kind: TOK_PIPE, text: "|", quoted: false})
+                toks.push(ShellToken{kind: TOK_PIPE, text: "|", quoted: false, assign_eq: false})
                 i += 1
             }
             ->
         }
         if c == 38 && i + 1 < n && ((*line)[i + 1] & 255) == 38 { // '&&'
-            if in_word {
-                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
-                cur = ""
-                in_word = false
-                was_quoted = false
-            }
-            toks.push(ShellToken{kind: TOK_AND, text: "&&", quoted: false})
+            flush_word_tok($&toks, $&cur, $&in_word, $&was_quoted, $&assign_eq)
+            toks.push(ShellToken{kind: TOK_AND, text: "&&", quoted: false, assign_eq: false})
             i += 2
             ->
         }
         if c == 59 { // ';'
-            if in_word {
-                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
-                cur = ""
-                in_word = false
-                was_quoted = false
-            }
-            toks.push(ShellToken{kind: TOK_SEMI, text: ";", quoted: false})
+            flush_word_tok($&toks, $&cur, $&in_word, $&was_quoted, $&assign_eq)
+            toks.push(ShellToken{kind: TOK_SEMI, text: ";", quoted: false, assign_eq: false})
             i += 1
             ->
         }
         // '2>' / '2>>' / '2>&1' when '2' starts a token
         if !in_word && c == 50 && i + 1 < n && ((*line)[i + 1] & 255) == 62 {
             if i + 3 < n && ((*line)[i + 2] & 255) == 38 && ((*line)[i + 3] & 255) == 49 {
-                toks.push(ShellToken{kind: TOK_REDIR_ERR_TO_OUT, text: "2>&1", quoted: false})
+                toks.push(ShellToken{kind: TOK_REDIR_ERR_TO_OUT, text: "2>&1", quoted: false, assign_eq: false})
                 i += 4
                 ->
             }
             if i + 2 < n && ((*line)[i + 2] & 255) == 62 {
-                toks.push(ShellToken{kind: TOK_REDIR_ERR_APP, text: "2>>", quoted: false})
+                toks.push(ShellToken{kind: TOK_REDIR_ERR_APP, text: "2>>", quoted: false, assign_eq: false})
                 i += 3
                 ->
             }
-            toks.push(ShellToken{kind: TOK_REDIR_ERR, text: "2>", quoted: false})
+            toks.push(ShellToken{kind: TOK_REDIR_ERR, text: "2>", quoted: false, assign_eq: false})
             i += 2
             ->
         }
         if c == 62 { // '>' or '>>'
-            if in_word {
-                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
-                cur = ""
-                in_word = false
-                was_quoted = false
-            }
+            flush_word_tok($&toks, $&cur, $&in_word, $&was_quoted, $&assign_eq)
             if i + 1 < n && ((*line)[i + 1] & 255) == 62 {
-                toks.push(ShellToken{kind: TOK_REDIR_APP, text: ">>", quoted: false})
+                toks.push(ShellToken{kind: TOK_REDIR_APP, text: ">>", quoted: false, assign_eq: false})
                 i += 2
             } else {
-                toks.push(ShellToken{kind: TOK_REDIR_OUT, text: ">", quoted: false})
+                toks.push(ShellToken{kind: TOK_REDIR_OUT, text: ">", quoted: false, assign_eq: false})
                 i += 1
             }
             ->
         }
         if c == 60 { // '<'
-            if in_word {
-                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
-                cur = ""
-                in_word = false
-                was_quoted = false
-            }
-            toks.push(ShellToken{kind: TOK_REDIR_IN, text: "<", quoted: false})
+            flush_word_tok($&toks, $&cur, $&in_word, $&was_quoted, $&assign_eq)
+            toks.push(ShellToken{kind: TOK_REDIR_IN, text: "<", quoted: false, assign_eq: false})
             i += 1
             ->
         }
@@ -363,12 +345,13 @@ pub fn tokenize_and_expand(env $&ShellEnv, line &string) []ShellToken {
             i = ni
             ->
         }
+        if c == 61 && !was_quoted && !assign_eq && cur.len > 0 && is_valid_ident(&cur) {
+            assign_eq = true
+        }
         cur.push_byte(c)
         i += 1
     }
-    if in_word {
-        toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
-    }
+    flush_word_tok($&toks, $&cur, $&in_word, $&was_quoted, $&assign_eq)
     << toks
 }
 
@@ -454,7 +437,7 @@ pub fn parse_pipelines(toks &[]ShellToken) []PipelineAst {
                 i += 1
                 ->
             }
-            if cur_cmd.words.len == 0 && !tk.quoted {
+            if cur_cmd.words.len == 0 && (!tk.quoted || tk.assign_eq) {
                 eq := pcore.index_of_byte(&tk.text, 61, 0)
                 if eq > 0 {
                     lhs := tk.text[0:eq]

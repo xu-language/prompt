@@ -3,6 +3,10 @@
 pcore #prompt/core
 plat #prompt/platform
 pvt #prompt/vt
+psh #prompt/shell
+pcomp #prompt/comp
+pzle #prompt/zle
+peng #prompt/engine
 prend #prompt/render
 papp #prompt/app
 #os
@@ -140,6 +144,25 @@ fn test_reflow_osc_and_paste_security(s $&TestSuite) {
     t.feed(&(e + "]111" + b))
     s.check(t.osc.dynamic_bg == -1, "OSC 111 reset dynamic background")
 
+    // OSC 4 / 104 dynamic ANSI 16-color palette set, query & reset
+    t.feed(&(e + "]4;1;#123456;4;#ABCDEF" + b + e + "]4;1;?" + b))
+    rep4 := t.take_replies()
+    s.check(t.osc.dynamic_ansi[1] == 0x123456 && t.osc.dynamic_ansi[4] == 0xABCDEF && pcore.index_of(&rep4, "4;1;rgb:1212/3434/5656", 0) >= 0, "OSC 4 set & queried ANSI palette colors")
+    t.feed(&(e + "]104;1" + b))
+    s.check(t.osc.dynamic_ansi[1] == -1 && t.osc.dynamic_ansi[4] == 0xABCDEF, "OSC 104;1 reset slot 1 while keeping slot 4")
+    t.feed(&(e + "]104" + b))
+    s.check(t.osc.dynamic_ansi[4] == -1, "OSC 104 reset all dynamic ANSI palette slots")
+
+    // Runtime scrollback capacity resize preserves newest rows
+    $ring_t := pvt.terminal_new(20, 4, 64, "/tmp", "write-only")
+    for ri in 0:40 {
+        ln := "SB_" + str(ri) + "\r\n"
+        ring_t.feed(&ln)
+    }
+    before_cnt := ring_t.grid.scrollback.count
+    ring_t.grid.scrollback.resize_cap(32)
+    s.check(before_cnt >= 36 && ring_t.grid.scrollback.cap == 32 && ring_t.grid.scrollback.count == 32, "ScrollbackRing.resize_cap(32) preserved newest 32 rows")
+
     // OSC 52 write-only allows write, blocks '?' read exfiltration
     t.feed(&(e + "]52;c;SGVsbG8=" + b + e + "]52;c;?" + b))
     s.check(t.osc.clipboard_pending == "Hello" && t.osc.clipboard_read_blocked == 1, "OSC 52 write-only decoded write and blocked '?' read")
@@ -167,20 +190,50 @@ fn test_reflow_osc_and_paste_security(s $&TestSuite) {
 }
 
 fn test_ui_customization_and_workspace(s $&TestSuite) {
-    // 6 Built-in Themes + Custom Hex Overrides + Config XUN Round-Trip
+    // 8 Built-in Themes + Custom Hex Overrides + Config XUN Round-Trip
     names := pcore.builtin_theme_names()
-    s.check(names.len == 6, "6 curated built-in color themes available")
-    raw_cfg := "theme = \"dracula\"\nchrome_style = \"compact\"\nfont_size = 16\nline_height_pct = 125\nwindow_padding_x = 14\npane_dim_inactive_pct = 24\ncursor_shape = \"bar\"\ncustom_accent = \"#38BDF8\"\n\n[profile.demo]\ntheme = \"nord\"\nchrome_style = \"zen\"\nfont_size = 18\n"
+    s.check(names.len == 8, "8 curated built-in color themes available")
+    tn_th := pcore.theme_by_name(&"tokyo-night")
+    cm_th := pcore.theme_by_name(&"catppuccin-mocha")
+    s.check(tn_th.canvas_bg == 0x1A1B26 && cm_th.canvas_bg == 0x1E1E2E, "tokyo-night and catppuccin-mocha presets resolved")
+    raw_cfg := "theme = \"dracula\"\nchrome_style = \"compact\"\nfont_size = 16\nline_height_pct = 125\nwindow_padding_x = 14\npane_dim_inactive_pct = 24\ncursor_shape = \"bar\"\ncustom_accent = \"#38BDF8\"\noption_as_meta = false\nauto_close_session = false\nconfirm_multiline_paste = false\nshow_timestamps = true\n\n[profile.demo]\ntheme = \"nord\"\nchrome_style = \"zen\"\nfont_size = 18\n"
     $parsed := pcore.parse_config_xun(&raw_cfg)
     s.check(parsed.theme_name == "dracula" && parsed.chrome_style == pcore.CHROME_COMPACT && parsed.font_size == 16, "parsed theme, compact chrome, font_size")
     s.check(parsed.line_height_pct == 125 && parsed.window_padding_x == 14 && parsed.cursor_shape == pcore.CURSOR_BAR, "parsed line_height, padding, bar cursor")
+    s.check(!parsed.option_as_meta && !parsed.auto_close_session && !parsed.confirm_multiline_paste && parsed.show_timestamps, "parsed iTerm2 behavior flags")
     eff_th := pcore.resolve_effective_theme(&parsed)
     s.check(eff_th.accent_rgb == 0x38BDF8 && eff_th.canvas_bg == 0x282A36, "custom_accent hex override merged onto Dracula preset")
 
     serialized := pcore.serialize_config_xun(&parsed)
     reparsed := pcore.parse_config_xun(&serialized)
     s.check(reparsed.theme_name == "dracula" && reparsed.chrome_style == pcore.CHROME_COMPACT && reparsed.custom_accent == 0x38BDF8, "config.xun serialize -> parse round-trip")
+    s.check(!reparsed.option_as_meta && !reparsed.auto_close_session && !reparsed.confirm_multiline_paste && reparsed.show_timestamps, "iTerm2 behavior flags survived config.xun round-trip")
     s.check(pcore.apply_profile_to_config($&parsed, &"demo") && parsed.theme_name == "nord" && parsed.chrome_style == pcore.CHROME_ZEN && parsed.font_size == 18, "named [profile.demo] switched theme, zen chrome & font size")
+    base_pn := "myprof"
+    created_pn := pcore.create_profile_from_current($&parsed, &base_pn)
+    s.check(created_pn == "myprof" && parsed.active_profile == "myprof", "create_profile_from_current created and activated profile")
+    s.check(!pcore.delete_profile_by_name($&parsed, &"default") && pcore.delete_profile_by_name($&parsed, &created_pn) && parsed.active_profile == "default", "delete_profile_by_name protected default and removed custom profile")
+
+    // Unified apply_config_kv parity (snake_case & kebab-case) + zero-copy row_ref_by_abs + resolve_cell_colors
+    $kv_cfg := pcore.config_default()
+    _ := pcore.apply_config_kv($&kv_cfg, &"option-meta", &"off")
+    _ := pcore.apply_config_kv($&kv_cfg, &"timestamps", &"on")
+    _ := pcore.apply_config_kv($&kv_cfg, &"auto-close", &"false")
+    _ := pcore.apply_config_kv($&kv_cfg, &"confirm-paste", &"off")
+    _ := pcore.apply_config_kv($&kv_cfg, &"ansi_3", &"#AABBCC")
+    s.check(!kv_cfg.option_as_meta && kv_cfg.show_timestamps && !kv_cfg.auto_close_session && !kv_cfg.confirm_multiline_paste && kv_cfg.custom_ansi[3] == 0xAABBCC, "apply_config_kv unified kebab-case and ansi_3 overrides")
+
+    $t_zc := pvt.terminal_new(20, 4, 32, "/tmp", "write-only")
+    t_zc.feed(&"ZC_ROW_OK")
+    zc_abs := t_zc.grid.viewport_abs_start()
+    s.check(t_zc.grid.has_abs_row(zc_abs) && !t_zc.grid.has_abs_row(zc_abs + 99) && t_zc.grid.row_ref_by_abs(zc_abs).cells[0].cp == 90, "has_abs_row and zero-copy row_ref_by_abs resolved row without cloning")
+    zc_th := pcore.theme_obsidian_dark()
+    zc_cell := pvt.Cell{cp: 65, fg: pvt.color_ansi(1), bg: pvt.COLOR_DEFAULT, ul_color: pvt.COLOR_DEFAULT, attrs: pvt.ATTR_BOLD | pvt.ATTR_INVERSE, cluster_id: 0, link_id: 0}
+    $rfg := 0
+    $rbg := 0
+    $rul := 0
+    pvt.resolve_cell_colors(&zc_cell, &zc_th, 0x112233, true, $&rfg, $&rbg, $&rul)
+    s.check(rfg == 0x112233 && rbg == zc_th.ansi16[9] && rul == rfg, "resolve_cell_colors applied bold_brighten, default_bg, and inverse")
 
     // Live Workspace Split-Panes, `ui theme` OSC 1337 command, Preferences Drawer & PNG Export
     $fonts := prend.font_context_new(14, false)
@@ -194,6 +247,78 @@ fn test_ui_customization_and_workspace(s $&TestSuite) {
     _ := app.panes[pi].run_command_line("ui theme nord")
     app.render($&raster, $&fonts)
     s.check(app.cfg.theme_name == "nord" && app.theme.canvas_bg == 0x2E3440, "`ui theme nord` switched live app theme via OSC 1337")
+
+    // Top-level `profile = "demo"` auto-applies profile settings while allowing explicit top-level overrides
+    prof_cfg_raw := "profile = \"demo\"\nfont_size = 22\nwindow_width = 1280\nwindow_height = 800\nbackground_opacity_pct = 82\nshell_args = \"-l -i\"\nstartup_cwd = \"/tmp\"\nxush_prompt = \"\\u:\\w \\$ \"\nshow_welcome = false\nzle_syntax_highlight = false\nzle_autosuggest = false\nhistory_limit = 500\ncustom_ansi_1 = \"#FF5566\"\nkeybind_new_tab = \"cmd+alt+n\"\nkeybind_clear = \"cmd+shift+l\"\nkeybind_palette = \"cmd+shift+o\"\n\n[profile.demo]\ntheme = \"nord\"\nchrome_style = \"zen\"\nfont_size = 18\ntab_bar_mode = \"bottom\"\n"
+    $pcfg := pcore.parse_config_xun(&prof_cfg_raw)
+    s.check(pcfg.theme_name == "nord" && pcfg.chrome_style == pcore.CHROME_ZEN && pcfg.tab_bar_mode == pcore.TABBAR_BOTTOM, "top-level profile='demo' applied theme/chrome/tabbar")
+    s.check(pcfg.font_size == 22 && pcfg.window_width == 1280 && pcfg.window_height == 800 && pcfg.background_opacity_pct == 82, "explicit top-level font_size/window/opacity overrode profile defaults")
+    s.check(pcfg.custom_ansi[1] == 0xFF5566 && pcore.resolve_effective_theme(&pcfg).ansi16[1] == 0xFF5566, "custom_ansi_1 overrode effective theme ANSI red")
+    s.check(pcore.chord_matches(pcfg.keys.new_tab, 110, pcore.MOD_CMD | pcore.MOD_ALT, true) && pcore.chord_matches(pcfg.keys.clear, 108, pcore.MOD_CMD | pcore.MOD_SHIFT, true), "parsed full-chord keybind_new_tab and keybind_clear")
+    pser := pcore.serialize_config_xun(&pcfg)
+    prep := pcore.parse_config_xun(&pser)
+    s.check(prep.active_profile == "demo" && prep.window_width == 1280 && prep.shell_args == "-l -i" && prep.xush_prompt == "\\u:\\w \\$ " && !prep.xush_welcome && !prep.zle_autosuggest && prep.history_limit == 500, "extended config.xun fields survived serialize -> parse round-trip")
+    s.check(prep.custom_ansi[1] == 0xFF5566 && pcore.chord_matches(prep.keys.new_tab, 110, pcore.MOD_CMD | pcore.MOD_ALT, true) && pcore.chord_matches(prep.keys.clear, 108, pcore.MOD_CMD | pcore.MOD_SHIFT, true) && pcore.chord_matches(prep.keys.palette, 111, pcore.MOD_CMD | pcore.MOD_SHIFT, true), "keybindings and custom_ansi survived save round-trip without data loss")
+
+    // Custom font path loading & translucent background opacity pixel alpha check
+    if plat.platform_is_hosted() {
+        $f_def := prend.font_context_new(14, false)
+        $f_cus := prend.font_context_new_with_family("assets/font.ttf", 14, false)
+        s.check(f_cus.custom_font_loaded, "custom font file assets/font.ttf loaded into FontContext")
+        $cfg_solid := pcore.config_default()
+        $cfg_trans := pcore.config_default()
+        cfg_trans.background_opacity_pct = 75
+        $a_s := papp.app_new(640, 400, cfg_solid, "/tmp")
+        $a_t := papp.app_new(640, 400, cfg_trans, "/tmp")
+        $r_s := plat.sw_raster_new(640, 400)
+        $r_t := plat.sw_raster_new(640, 400)
+        a_s.render($&r_s, $&f_def)
+        a_t.render($&r_t, $&f_def)
+        $alpha_mid := 255
+        unsafe {
+            base := r_t.pix_ptr() as usize
+            p := (base + usize((200 * 640 + 320) * 4)) as *raw u32
+            alpha_mid = int((*p >> u32(24)) & u32(255))
+        }
+        hs := r_s.pixel_sample_hash()
+        ht := r_t.pixel_sample_hash()
+        s.check(alpha_mid < 255 && alpha_mid >= 180 && hs != ht, "background_opacity_pct=75 produced real translucent alpha channel")
+        $r_f := plat.sw_raster_new(640, 400)
+        a_s.cfg.font_family = "assets/font.ttf"
+        a_s.needs_full_redraw = true
+        a_s.render($&r_f, $&f_cus)
+        s.check(r_f.pixel_sample_hash() != r_s.pixel_sample_hash(), "custom font_family changed rendered terminal raster")
+
+        // Verify XuIcons PUA glyphs rasterize non-empty ink pixels via FontContext.draw_ui_icon
+        ic_cps := [papp.ICON_TERMINAL_BOX, papp.ICON_SPLIT_V, papp.ICON_SETTINGS, papp.ICON_PLUS, papp.ICON_CLOSE]
+        $ic_ok := true
+        for ici in 0:ic_cps.len {
+            $r_ic := plat.sw_raster_new(32, 24)
+            drawn := f_def.draw_ui_icon($&r_ic, 0, 0, 32, 24, 14.0, ic_cps[ici], 0xFFFFFF, 255)
+            $ink_px := 0
+            unsafe {
+                base := r_ic.pix_ptr() as usize
+                for pi in 0:(32 * 24) {
+                    p := (base + usize(pi * 4)) as *raw u32
+                    if (*p & u32(0x00FFFFFF)) != u32(0) { ink_px += 1 }
+                }
+            }
+            if !drawn || ink_px < 6 { ic_ok = false }
+        }
+        s.check(ic_ok, "XuIcons vector glyphs rasterized non-empty ink via draw_ui_icon")
+    }
+
+    // Smart URL & file:line detection, case-sensitive search, and full transcript dump
+    $t_sl := pvt.terminal_new(100, 12, 64, "/repo", "write-only")
+    t_sl.feed(&"Visit https://xulang.org/docs and edit ./app/workspace.xu:42.\r\nError: boom\r\nerror: lower\r\n")
+    $lc0 := 0
+    $lc1 := 0
+    url_hit := t_sl.grid.detect_smart_link_at(0, 10, &t_sl.osc.cwd, $&lc0, $&lc1)
+    path_hit := t_sl.grid.detect_smart_link_at(0, 42, &t_sl.osc.cwd, $&lc0, $&lc1)
+    s.check(url_hit == "https://xulang.org/docs" && path_hit == "/repo/app/workspace.xu:42", "smart link scanner extracted plain-text URL and resolved ./file:line against cwd")
+    s.check(t_sl.grid.search_rows_ex(&"Error", true).len == 1 && t_sl.grid.search_rows_ex(&"Error", false).len == 2, "search_rows_ex distinguished case-sensitive vs insensitive matches")
+    tr_dump := t_sl.grid.dump_full_transcript()
+    s.check(pcore.index_of(&tr_dump, "https://xulang.org/docs", 0) >= 0 && pcore.index_of(&tr_dump, "error: lower", 0) >= 0, "dump_full_transcript exported scrollback and primary screen")
 
     // Open Preferences Drawer and render
     app.prefs_open = true
@@ -229,6 +354,231 @@ fn run_throughput_benchmark(iters int) {
     println("[BENCH] VT500 + u8x16 SIMD Parser: " + str(total_bytes / 1024) + " KiB in " + str(dt_ns / 1000000) + " ms -> " + str(mib_x10 / 10) + "." + str(mib_x10 % 10) + " MiB/s (SIMD ground fast-path=" + str(simd_pct) + "%)")
 }
 
+fn test_all_config_options_end_to_end(s $&TestSuite) {
+    e := pcore.esc()
+    b := pcore.bel()
+    // 1. OSC 52 read-write query vs write-only / off blocking
+    $t_rw := pvt.terminal_new(80, 24, 200, "/tmp", "read-write")
+    t_rw.feed(&(e + "]52;c;?" + b))
+    s.check(t_rw.osc.clipboard_query_pending && t_rw.osc.clipboard_query_sel == "c", "osc52=read-write queued clipboard query")
+    rep52 := pvt.osc_encode_osc52_reply(&"c", &"OK")
+    s.check(pcore.index_of(&rep52, "]52;c;T0s=", 0) >= 0, "osc_encode_osc52_reply produced valid base64 reply")
+    $t_wo := pvt.terminal_new(80, 24, 200, "/tmp", "write-only")
+    t_wo.feed(&(e + "]52;c;?" + b))
+    s.check(!t_wo.osc.clipboard_query_pending && t_wo.osc.clipboard_read_blocked == 1, "osc52=write-only blocked clipboard read")
+    $t_off := pvt.terminal_new(80, 24, 200, "/tmp", "off")
+    t_off.feed(&(e + "]52;c;?" + b))
+    s.check(!t_off.osc.clipboard_query_pending && t_off.osc.clipboard_read_blocked == 0, "osc52=off ignored clipboard query")
+
+    // 2. OSC 11/4 queries reflect configured theme & custom overrides
+    $cfg := pcore.config_default()
+    cfg.theme_name = "paper-light"
+    cfg.custom_bg = 0x112233
+    cfg.custom_ansi[1] = 0xAABBCC
+    $tv := peng.termview_new(7, 80, 24, &cfg, "/tmp")
+    tv.term.feed(&(e + "]11;?" + b + e + "]4;1;?" + b))
+    q_rep := tv.term.take_replies()
+    s.check(pcore.index_of(&q_rep, "rgb:1111/2222/3333", 0) >= 0 && pcore.index_of(&q_rep, "rgb:aaaa/bbbb/cccc", 0) >= 0, "OSC 11/4 queries reflected custom_bg and custom_ansi[1]")
+    tv.close_session()
+
+    // 3. ZleSession history_limit trimming, bidirectional show_welcome, and dynamic xush_prompt
+    $z := pzle.zle_new_with_limit("/tmp", 50)
+    $pcsv := "default"
+    for i in 0:80 { z.history.push("cmd_" + str(i)) }
+    $zcfg := pcore.config_default()
+    zcfg.history_limit = 50
+    zcfg.xush_welcome = false
+    zcfg.xush_prompt = "P1> "
+    z.apply_config(&zcfg, &pcsv)
+    s.check(z.history.len == 50 && z.history[0] == "cmd_30", "history_limit=50 trimmed in-memory ZLE history")
+    s.check(!z.env.show_welcome && z.env.get_var(&"PROMPT") == "P1> ", "xush_welcome=false and xush_prompt applied to ZLE env")
+    zcfg.xush_welcome = true
+    zcfg.xush_prompt = ""
+    z.apply_config(&zcfg, &pcsv)
+    s.check(z.env.show_welcome && z.env.get_var(&"PROMPT").len == 0, "xush_welcome toggled back to true and clearing xush_prompt unset PROMPT")
+
+    // 4. External shell OSC 1337 PromptUI= handling & auto_persist dirty marking
+    $acfg := pcore.config_default()
+    acfg.window_padding_x = 0
+    acfg.window_padding_y = 0
+    acfg.show_semantic_gutter = false
+    acfg.pane_gap = 8
+    $app := papp.app_new(1120, 720, acfg, "/tmp")
+    app.auto_persist = true
+    app.config_dirty_ticks = 0
+    app.panes[0].term.feed(&(e + "]1337;PromptUI=opacity 45" + b + e + "]1337;PromptUI=theme nord" + b))
+    app.sync_osc_ui_requests()
+    s.check(app.cfg.background_opacity_pct == 45 && app.cfg.theme_name == "nord" && app.config_dirty_ticks > 0, "OSC 1337 PromptUI applied opacity/theme and marked config dirty")
+
+    // 5. True 0px padding & pane_gap=8 split separation
+    $fonts := prend.font_context_new(14, false)
+    st0 := prend.pane_style_from_config(&app.cfg, false)
+    s.check(prend.pane_left_inset(&st0) == 0, "window_padding_x=0 with gutter=false produced true 0px left inset")
+    _ := app.split_active_pane(true)
+    _ := app.split_active_pane(true)
+    app.layout(1120, 720, &fonts)
+    gap_ok := app.panes[1].x - (app.panes[0].x + app.panes[0].w) == 8
+    s.check(gap_ok, "pane_gap=8 separated adjacent split panes by exactly 8px")
+
+    // 6. prev_pane cycles backward, next_pane cycles forward, and bare Alt detection
+    is_mac := xu_target_os() == plat.PLAT_MACOS
+    $cmd_m := pcore.MOD_CMD
+    if !is_mac { cmd_m = pcore.MOD_CTRL | pcore.MOD_SHIFT }
+    cur3 := app.tabs[0].active_pane_id
+    _ := app.handle_key_down(91, cmd_m) // Cmd+[ prev_pane
+    after_prev := app.tabs[0].active_pane_id
+    _ := app.handle_key_down(93, cmd_m) // Cmd+] next_pane
+    s.check(after_prev != cur3 && app.tabs[0].active_pane_id == cur3, "prev_pane cycled backward and next_pane cycled forward")
+    $alt_cfg := pcore.config_default()
+    alt_cfg.keys.new_tab = pcore.KeyChord{mods: pcore.MOD_ALT, key: 116}
+    s.check(pcore.keybinds_use_bare_alt(&alt_cfg.keys), "keybinds_use_bare_alt detected custom alt+t chord")
+    $t_alt := pvt.terminal_new(80, 24, 64, "/tmp", "write-only")
+    alt_sh := t_alt.encode_key(97, pcore.MOD_ALT | pcore.MOD_SHIFT)
+    s.check(alt_sh.len == 2 && (alt_sh[0] & 255) == 27 && (alt_sh[1] & 255) == 65, "encode_key maps Alt+Shift+a to ESC A")
+    for ci in 0:app.panes.len { app.panes[ci].close_session() }
+
+    // 7. platform_expand_path tilde expansion
+    if plat.platform_is_hosted() {
+        home := os.getenv("HOME")
+        if home.len > 0 {
+            s.check(plat.platform_expand_path(&"~/work") == home + "/work", "platform_expand_path expanded ~/work to $HOME/work")
+        }
+    }
+}
+
+fn test_window_pin_and_snap(s $&TestSuite) {
+    // 1. parse_snap_mode & snap_mode_name round-trips + aliases
+    s.check(pcore.parse_snap_mode(&"visor") == pcore.SNAP_TOP && pcore.parse_snap_mode(&"quake") == pcore.SNAP_TOP, "parse_snap_mode maps visor/quake -> SNAP_TOP")
+    s.check(pcore.parse_snap_mode(&"dock") == pcore.SNAP_BOTTOM && pcore.parse_snap_mode(&"bottom") == pcore.SNAP_BOTTOM, "parse_snap_mode maps dock/bottom -> SNAP_BOTTOM")
+    s.check(pcore.parse_snap_mode(&"tl") == pcore.SNAP_TOP_LEFT && pcore.parse_snap_mode(&"br") == pcore.SNAP_BOTTOM_RIGHT, "parse_snap_mode maps tl/br quarters")
+    s.check(pcore.parse_snap_mode(&"restore") == pcore.SNAP_NONE && pcore.parse_snap_mode(&"float") == pcore.SNAP_NONE, "parse_snap_mode maps restore/float -> SNAP_NONE")
+    s.check(pcore.parse_snap_mode(&"max") == pcore.SNAP_MAXIMIZE && pcore.parse_snap_mode(&"bogus") == -1, "parse_snap_mode handles max and rejects unknown mode")
+    s.check(pcore.snap_mode_name(pcore.SNAP_TOP) == "top" && pcore.snap_mode_name(pcore.SNAP_LEFT) == "left" && pcore.snap_mode_name(pcore.SNAP_MAXIMIZE) == "maximize", "snap_mode_name round-trip names match")
+
+    // 2. compute_snap_rect for macOS (bottom_up=true) and Win32/X11 (bottom_up=false)
+    vis := pcore.WindowRect{x: 0, y: 40, w: 1440, h: 860}
+    r_top_mac := pcore.compute_snap_rect(pcore.SNAP_TOP, vis, 1000, 640, true)
+    r_top_win := pcore.compute_snap_rect(pcore.SNAP_TOP, vis, 1000, 640, false)
+    s.check(r_top_mac.x == 0 && r_top_mac.w == 1440 && r_top_mac.y + r_top_mac.h == 900, "compute_snap_rect SNAP_TOP bottom_up flush to top of visibleFrame")
+    s.check(r_top_win.x == 0 && r_top_win.w == 1440 && r_top_win.y == 40, "compute_snap_rect SNAP_TOP top_down flush to top of work area")
+
+    r_bot_mac := pcore.compute_snap_rect(pcore.SNAP_BOTTOM, vis, 1000, 640, true)
+    r_bot_win := pcore.compute_snap_rect(pcore.SNAP_BOTTOM, vis, 1000, 640, false)
+    s.check(r_bot_mac.y == 40 && r_bot_mac.w == 1440, "compute_snap_rect SNAP_BOTTOM bottom_up flush to bottom")
+    s.check(r_bot_win.y + r_bot_win.h == 900 && r_bot_win.w == 1440, "compute_snap_rect SNAP_BOTTOM top_down flush to bottom")
+
+    r_left := pcore.compute_snap_rect(pcore.SNAP_LEFT, vis, 1000, 640, true)
+    r_right := pcore.compute_snap_rect(pcore.SNAP_RIGHT, vis, 1000, 640, true)
+    s.check(r_left.x == 0 && r_left.w == 720 && r_left.h == 860 && r_right.x == 720 && r_right.w == 720, "compute_snap_rect left/right exact 50% halves")
+
+    r_ctr := pcore.compute_snap_rect(pcore.SNAP_CENTER, vis, 1000, 600, true)
+    s.check(r_ctr.x == 220 && r_ctr.y == 170 && r_ctr.w == 1000 && r_ctr.h == 600, "compute_snap_rect center positions cleanly")
+
+    // 3. compute_magnetic_align_rect within 20px threshold vs outside threshold
+    c_near_tl := pcore.WindowRect{x: 15, y: 58, w: 900, h: 600}
+    a_near_tl := pcore.compute_magnetic_align_rect(c_near_tl, vis, pcore.MAGNETIC_SNAP_PX)
+    s.check(a_near_tl.x == 0 && a_near_tl.y == 40, "magnetic align snaps top-left within 20px")
+
+    c_near_br := pcore.WindowRect{x: 525, y: 282, w: 900, h: 600}
+    a_near_br := pcore.compute_magnetic_align_rect(c_near_br, vis, pcore.MAGNETIC_SNAP_PX)
+    s.check(a_near_br.x == 540 && a_near_br.y == 300, "magnetic align snaps bottom-right within 20px")
+
+    c_far := pcore.WindowRect{x: 45, y: 90, w: 900, h: 600}
+    a_far := pcore.compute_magnetic_align_rect(c_far, vis, pcore.MAGNETIC_SNAP_PX)
+    s.check(a_far.x == 45 && a_far.y == 90, "magnetic align leaves window alone outside 20px threshold")
+
+    // 4. config.xun round-trip for always_on_top, magnetic_snap, window_snap, keybind_pin/visor, [profile.*]
+    $cfg := pcore.config_default()
+    cfg.always_on_top = true
+    cfg.magnetic_snap = false
+    cfg.window_snap = pcore.SNAP_LEFT
+    cfg.keys.pin = pcore.KeyChord{mods: pcore.MOD_CMD | pcore.MOD_ALT, key: 112}
+    cfg.keys.visor = pcore.KeyChord{mods: pcore.MOD_CTRL | pcore.MOD_ALT, key: 118}
+    cfg.profiles[1].always_on_top = 1
+    ser := pcore.serialize_config_xun(&cfg)
+    parsed := pcore.parse_config_xun(&ser)
+    s.check(parsed.always_on_top && !parsed.magnetic_snap && parsed.window_snap == pcore.SNAP_LEFT, "config.xun round-trip preserved always_on_top, magnetic_snap, window_snap")
+    s.check(pcore.chord_eq(parsed.keys.pin, cfg.keys.pin) && pcore.chord_eq(parsed.keys.visor, cfg.keys.visor), "config.xun round-trip preserved keybind_pin and keybind_visor")
+    s.check(parsed.profiles[1].always_on_top == 1, "config.xun round-trip preserved profile always_on_top override")
+
+    // 5. Live app integration: ui pin/snap/magnetic-snap, titlebar buttons, popover, prefs, palette, shortcuts
+    $def_cfg := pcore.config_default()
+    def_cfg.shell_name = "xush"
+    $app := papp.app_new(1120, 720, def_cfg, "/tmp")
+    $fonts := prend.font_context_new(14, false)
+    $raster := plat.sw_raster_new(1120, 720)
+    pi := app.active_pane_index()
+
+    _ := app.panes[pi].run_command_line("ui pin on; ui snap top; ui magnetic-snap off")
+    _ := app.tick()
+    s.check(app.cfg.always_on_top && app.want_sync_pin, "ui pin on toggled always_on_top and queued OS sync")
+    s.check(app.cfg.window_snap == pcore.SNAP_TOP && app.pending_snap_mode == pcore.SNAP_TOP, "ui snap top set window_snap and queued OS snap")
+    s.check(!app.cfg.magnetic_snap, "ui magnetic-snap off disabled magnetic snapping")
+
+    // Smart toggle: running ui snap top again restores SNAP_NONE
+    _ := app.panes[pi].run_command_line("ui snap top; ui pin toggle")
+    _ := app.tick()
+    s.check(app.cfg.window_snap == pcore.SNAP_NONE && app.pending_snap_mode == pcore.SNAP_NONE, "ui snap top toggled back to SNAP_NONE")
+    s.check(!app.cfg.always_on_top, "ui pin toggle turned always_on_top off")
+
+    // Titlebar Pin (bi=0) & Magnet popover (bi=1)
+    _ := app.handle_pointer_down(papp.titlebar_button_x(app.width, 0) + 12, 14)
+    s.check(app.cfg.always_on_top, "titlebar Pin button toggled always_on_top on")
+    _ := app.handle_pointer_down(papp.titlebar_button_x(app.width, 1) + 12, 14)
+    s.check(app.snap_menu_open, "titlebar Magnet button opened snap popover")
+    app.render($&raster, $&fonts)
+    $spx := 0
+    $spy := 0
+    $spw := 0
+    $sph := 0
+    papp.snap_popover_bounds(app.width, $&spx, $&spy, $&spw, $&sph)
+    // Click Top Visor tile (col 0, row 0) inside #ui/widgets snap popover
+    _ := app.handle_pointer_down(spx + 60, spy + 61)
+    s.check(!app.snap_menu_open && app.cfg.window_snap == pcore.SNAP_TOP, "snap popover Top Visor button applied SNAP_TOP and dismissed popover")
+
+    // Preferences Appearance tab #ui/widgets Pin switch & Opacity slider drag
+    app.prefs_open = true
+    app.prefs_tab = 1
+    app.render($&raster, $&fonts)
+    $prx := 0
+    $pry := 0
+    $prw := 0
+    $prh := 0
+    papp.prefs_panel_bounds(app.width, app.height, $&prx, $&pry, $&prw, $&prh)
+    _ := app.handle_pointer_down(prx + 150, pry + 165) // sw_pin switch
+    s.check(!app.cfg.always_on_top, "Preferences Appearance Pin switch toggled always_on_top off")
+    _ := app.handle_pointer_down_ex(prx + 290, pry + 209, 1, 0, 8, 18) // grab opacity slider
+    _ := app.handle_pointer_move(prx + 190, pry + 209, 1, 0, 8, 18) // drag left
+    _ := app.handle_pointer_up(prx + 190, pry + 209, 1, 0, 8, 18)
+    s.check(app.cfg.background_opacity_pct < 90 && app.cfg.background_opacity_pct >= 10, "Preferences Appearance Opacity slider dragged opacity below 90%")
+    app.cfg.background_opacity_pct = 100
+    app.prefs_open = false
+
+    // Command Palette actions & keyboard shortcuts
+    p_pin := "toggle_pin"
+    p_left := "snap:left"
+    papp.execute_palette_action($&app, &p_pin)
+    papp.execute_palette_action($&app, &p_left)
+    s.check(app.cfg.always_on_top && app.cfg.window_snap == pcore.SNAP_LEFT, "palette toggle_pin and snap:left executed")
+
+    is_mac := xu_target_os() == plat.PLAT_MACOS
+    $cs := pcore.MOD_CMD | pcore.MOD_SHIFT
+    if !is_mac { cs = pcore.MOD_CTRL | pcore.MOD_SHIFT }
+    _ := app.handle_key_down(97, cs) // Cmd+Shift+A pin
+    _ := app.handle_key_down(117, cs) // Cmd+Shift+U visor
+    s.check(!app.cfg.always_on_top && app.cfg.window_snap == pcore.SNAP_TOP, "Cmd+Shift+A and Cmd+Shift+U toggled pin and visor")
+    _ := app.handle_key_down(pcore.KEY_RIGHT, pcore.MOD_CTRL | pcore.MOD_ALT)
+    s.check(app.cfg.window_snap == pcore.SNAP_RIGHT, "Ctrl+Alt+Right snapped window to right half")
+    for ci in 0:app.panes.len { app.panes[ci].close_session() }
+
+    // 6. Shell tab completions for ui pin / ui snap / ui magnetic-snap
+    $c_env := psh.shell_env_new("/tmp")
+    cr_pin := pcomp.complete_line(&c_env, &"ui pin ", 7)
+    cr_snap := pcomp.complete_line(&c_env, &"ui snap v", 9)
+    cr_mag := pcomp.complete_line(&c_env, &"ui magnetic-snap ", 17)
+    s.check(cr_pin.candidates.len == 3 && cr_snap.candidates.len == 1 && cr_snap.candidates[0] == "visor" && cr_mag.candidates.len == 3, "comp completed ui pin, ui snap v -> visor, and ui magnetic-snap")
+}
+
 fn main() {
     args := os.args()
     $bench_only := false
@@ -242,6 +592,8 @@ fn main() {
         test_alt_screen_decstbm_and_ring($&suite)
         test_reflow_osc_and_paste_security($&suite)
         test_ui_customization_and_workspace($&suite)
+        test_all_config_options_end_to_end($&suite)
+        test_window_pin_and_snap($&suite)
     }
     run_throughput_benchmark(pcore.sel_i(bench_only, 120, 24))
     if !bench_only {

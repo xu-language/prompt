@@ -1,6 +1,415 @@
 @prompt/platform
 $macos
 
+pcore #prompt/core
+#ffi
+
+@repr("C")
+struct MacPoint {
+    x f64
+    y f64
+}
+
+@repr("C")
+struct MacSize {
+    width f64
+    height f64
+}
+
+@repr("C")
+struct MacRect {
+    origin MacPoint
+    size MacSize
+}
+
+extern "C" {
+    fn pm_get_class(fn_ptr c_ptr, name cstr) c_ptr = dynamic
+    fn pm_sel_reg(fn_ptr c_ptr, name cstr) c_ptr = dynamic
+    fn pm_pool_push(fn_ptr c_ptr) c_ptr = dynamic
+    fn pm_pool_pop(fn_ptr c_ptr, pool c_ptr) = dynamic
+    fn pm_msg_ptr_0(fn_ptr c_ptr, obj c_ptr, sel c_ptr) c_ptr = dynamic
+    fn pm_msg_ptr_1u(fn_ptr c_ptr, obj c_ptr, sel c_ptr, a0 u64) c_ptr = dynamic
+    fn pm_msg_void_0(fn_ptr c_ptr, obj c_ptr, sel c_ptr) = dynamic
+    fn pm_msg_void_1p(fn_ptr c_ptr, obj c_ptr, sel c_ptr, a0 c_ptr) = dynamic
+    fn pm_msg_void_1u(fn_ptr c_ptr, obj c_ptr, sel c_ptr, a0 u64) = dynamic
+    fn pm_msg_void_1i(fn_ptr c_ptr, obj c_ptr, sel c_ptr, a0 i64) = dynamic
+    fn pm_msg_void_1b(fn_ptr c_ptr, obj c_ptr, sel c_ptr, a0 u8) = dynamic
+    fn pm_msg_void_size(fn_ptr c_ptr, obj c_ptr, sel c_ptr, sz MacSize) = dynamic
+    fn pm_msg_void_rect_b(fn_ptr c_ptr, obj c_ptr, sel c_ptr, r MacRect, disp u8) = dynamic
+    fn pm_msg_i64_0(fn_ptr c_ptr, obj c_ptr, sel c_ptr) i64 = dynamic
+    fn pm_msg_u64_0(fn_ptr c_ptr, obj c_ptr, sel c_ptr) u64 = dynamic
+    fn pm_msg_u8_1p(fn_ptr c_ptr, obj c_ptr, sel c_ptr, a0 c_ptr) u8 = dynamic
+}
+
+fn pm_sym(lib c_ptr, name &string) c_ptr {
+    unsafe {
+        if !ffi.is_null(lib) {
+            s := ffi.dlsym(lib, name)
+            if !ffi.is_null(s) { << s }
+        }
+        << ffi.dlsym_default(name)
+    }
+}
+
+struct MacObjcRt {
+    ok bool
+    cls c_ptr
+    sel c_ptr
+    ms c_ptr
+    stret c_ptr
+    push c_ptr
+    pop c_ptr
+}
+
+fn pm_load_rt(load_appkit bool) MacObjcRt {
+    unsafe {
+        libobjc := ffi.dlopen(&"/usr/lib/libobjc.A.dylib")
+        if load_appkit {
+            _ := ffi.dlopen(&"/System/Library/Frameworks/AppKit.framework/AppKit")
+            _ := ffi.dlopen(&"/System/Library/Frameworks/QuartzCore.framework/QuartzCore")
+        }
+        p_cls := pm_sym(libobjc, &"objc_getClass")
+        p_sel := pm_sym(libobjc, &"sel_registerName")
+        ms := pm_sym(libobjc, &"objc_msgSend")
+        $stret := pm_sym(libobjc, &"objc_msgSend_stret")
+        if ffi.is_null(stret) { stret = ms }
+        p_push := pm_sym(libobjc, &"objc_autoreleasePoolPush")
+        p_pop := pm_sym(libobjc, &"objc_autoreleasePoolPop")
+        ok := !ffi.is_null(p_cls) && !ffi.is_null(p_sel) && !ffi.is_null(ms)
+        << MacObjcRt{ok: ok, cls: p_cls, sel: p_sel, ms: ms, stret: stret, push: p_push, pop: p_pop}
+    }
+}
+
+fn pm_prompt_windows(rt &MacObjcRt, nsapp c_ptr) []c_ptr {
+    $out := []c_ptr{}
+    if !rt.ok || ffi.is_null(nsapp) { << out }
+    unsafe {
+        wins := pm_msg_ptr_0(rt.ms, nsapp, pm_sel_reg(rt.sel, &"windows"))
+        if ffi.is_null(wins) { << out }
+        cnt := pm_msg_u64_0(rt.ms, wins, pm_sel_reg(rt.sel, &"count"))
+        if cnt == u64(0) { << out }
+        c_xpwin := pm_get_class(rt.cls, &"XuPlatformWindow")
+        c_xpview := pm_get_class(rt.cls, &"XuPlatformView")
+        s_obj_at := pm_sel_reg(rt.sel, &"objectAtIndex:")
+        s_is_kind := pm_sel_reg(rt.sel, &"isKindOfClass:")
+        s_cv := pm_sel_reg(rt.sel, &"contentView")
+        $idx := u64(0)
+        while idx < cnt {
+            w := pm_msg_ptr_1u(rt.ms, wins, s_obj_at, idx)
+            if !ffi.is_null(w) {
+                $matched := false
+                if !ffi.is_null(c_xpwin) && pm_msg_u8_1p(rt.ms, w, s_is_kind, c_xpwin) != u8(0) {
+                    matched = true
+                } else if !ffi.is_null(c_xpview) {
+                    cv := pm_msg_ptr_0(rt.ms, w, s_cv)
+                    if !ffi.is_null(cv) && pm_msg_u8_1p(rt.ms, cv, s_is_kind, c_xpview) != u8(0) {
+                        matched = true
+                    }
+                }
+                if matched { out.push(w) }
+            }
+            idx += u64(1)
+        }
+        if out.len == 0 {
+            mw := pm_msg_ptr_0(rt.ms, nsapp, pm_sel_reg(rt.sel, &"mainWindow"))
+            if !ffi.is_null(mw) {
+                out.push(mw)
+            } else {
+                kw := pm_msg_ptr_0(rt.ms, nsapp, pm_sel_reg(rt.sel, &"keyWindow"))
+                if !ffi.is_null(kw) {
+                    out.push(kw)
+                } else {
+                    w0 := pm_msg_ptr_1u(rt.ms, wins, s_obj_at, u64(0))
+                    if !ffi.is_null(w0) { out.push(w0) }
+                }
+            }
+        }
+    }
+    << out
+}
+
+fn pm_make_window_non_opaque(rt &MacObjcRt, nswin c_ptr) {
+    if !rt.ok || ffi.is_null(nswin) { << }
+    unsafe {
+        pm_msg_void_1b(rt.ms, nswin, pm_sel_reg(rt.sel, &"setOpaque:"), u8(0))
+        c_nscolor := pm_get_class(rt.cls, &"NSColor")
+        if !ffi.is_null(c_nscolor) {
+            clear_col := pm_msg_ptr_0(rt.ms, c_nscolor, pm_sel_reg(rt.sel, &"clearColor"))
+            if !ffi.is_null(clear_col) {
+                pm_msg_void_1p(rt.ms, nswin, pm_sel_reg(rt.sel, &"setBackgroundColor:"), clear_col)
+            }
+        }
+        cv := pm_msg_ptr_0(rt.ms, nswin, pm_sel_reg(rt.sel, &"contentView"))
+        if !ffi.is_null(cv) {
+            s_layer := pm_sel_reg(rt.sel, &"layer")
+            s_set_op := pm_sel_reg(rt.sel, &"setOpaque:")
+            layer := pm_msg_ptr_0(rt.ms, cv, s_layer)
+            if !ffi.is_null(layer) {
+                pm_msg_void_1b(rt.ms, layer, s_set_op, u8(0))
+                pm_msg_void_1p(rt.ms, layer, pm_sel_reg(rt.sel, &"setBackgroundColor:"), ffi.null())
+            }
+            tf := pm_msg_ptr_0(rt.ms, cv, pm_sel_reg(rt.sel, &"superview"))
+            if !ffi.is_null(tf) {
+                tf_layer := pm_msg_ptr_0(rt.ms, tf, s_layer)
+                if !ffi.is_null(tf_layer) {
+                    pm_msg_void_1b(rt.ms, tf_layer, s_set_op, u8(0))
+                }
+            }
+        }
+        pm_msg_void_0(rt.ms, nswin, pm_sel_reg(rt.sel, &"invalidateShadow"))
+    }
+}
+
+pub fn host_native_configure_window(w_px int, h_px int) {
+    rt := pm_load_rt(true)
+    if !rt.ok { << }
+    unsafe {
+        $pool := ffi.null()
+        if !ffi.is_null(rt.push) { pool = pm_pool_push(rt.push) }
+        c_nsapp := pm_get_class(rt.cls, &"NSApplication")
+        if !ffi.is_null(c_nsapp) {
+            nsapp := pm_msg_ptr_0(rt.ms, c_nsapp, pm_sel_reg(rt.sel, &"sharedApplication"))
+            if !ffi.is_null(nsapp) {
+                pm_msg_void_1i(rt.ms, nsapp, pm_sel_reg(rt.sel, &"setActivationPolicy:"), i64(0))
+                if ffi.is_null(pm_msg_ptr_0(rt.ms, nsapp, pm_sel_reg(rt.sel, &"mainMenu"))) {
+                    c_menu := pm_get_class(rt.cls, &"NSMenu")
+                    if !ffi.is_null(c_menu) {
+                        m_alloc := pm_msg_ptr_0(rt.ms, c_menu, pm_sel_reg(rt.sel, &"alloc"))
+                        if !ffi.is_null(m_alloc) {
+                            menu := pm_msg_ptr_0(rt.ms, m_alloc, pm_sel_reg(rt.sel, &"init"))
+                            if !ffi.is_null(menu) {
+                                pm_msg_void_1p(rt.ms, nsapp, pm_sel_reg(rt.sel, &"setMainMenu:"), menu)
+                            }
+                        }
+                    }
+                }
+                targets := pm_prompt_windows(&rt, nsapp)
+                for ti in 0:targets.len {
+                    nswin := targets[ti]
+                    mask := u64(1 | 2 | 4 | 8 | (1 << 15))
+                    pm_msg_void_1u(rt.ms, nswin, pm_sel_reg(rt.sel, &"setStyleMask:"), mask)
+                    pm_msg_void_1b(rt.ms, nswin, pm_sel_reg(rt.sel, &"setTitlebarAppearsTransparent:"), u8(1))
+                    pm_msg_void_1i(rt.ms, nswin, pm_sel_reg(rt.sel, &"setTitleVisibility:"), i64(1))
+                    pm_msg_void_1b(rt.ms, nswin, pm_sel_reg(rt.sel, &"setMovableByWindowBackground:"), u8(0))
+                    pm_msg_void_1b(rt.ms, nswin, pm_sel_reg(rt.sel, &"setHasShadow:"), u8(1))
+                    if w_px > 0 && h_px > 0 {
+                        pm_msg_void_size(rt.ms, nswin, pm_sel_reg(rt.sel, &"setContentSize:"), MacSize{width: f64(w_px), height: f64(h_px)})
+                    }
+                    pm_make_window_non_opaque(&rt, nswin)
+                    pm_msg_void_1p(rt.ms, nswin, pm_sel_reg(rt.sel, &"makeKeyAndOrderFront:"), ffi.null())
+                    cv := pm_msg_ptr_0(rt.ms, nswin, pm_sel_reg(rt.sel, &"contentView"))
+                    if !ffi.is_null(cv) {
+                        _ := pm_msg_u8_1p(rt.ms, nswin, pm_sel_reg(rt.sel, &"makeFirstResponder:"), cv)
+                    }
+                }
+                pm_msg_void_1b(rt.ms, nsapp, pm_sel_reg(rt.sel, &"activateIgnoringOtherApps:"), u8(1))
+                s_act := pm_sel_reg(rt.sel, &"activate")
+                if pm_msg_u8_1p(rt.ms, nsapp, pm_sel_reg(rt.sel, &"respondsToSelector:"), s_act) != u8(0) {
+                    pm_msg_void_0(rt.ms, nsapp, s_act)
+                }
+            }
+        }
+        if !ffi.is_null(rt.pop) && !ffi.is_null(pool) { pm_pool_pop(rt.pop, pool) }
+    }
+}
+
+pub fn host_native_begin_window_drag() {
+    rt := pm_load_rt(false)
+    if !rt.ok { << }
+    unsafe {
+        c_nsapp := pm_get_class(rt.cls, &"NSApplication")
+        if ffi.is_null(c_nsapp) { << }
+        nsapp := pm_msg_ptr_0(rt.ms, c_nsapp, pm_sel_reg(rt.sel, &"sharedApplication"))
+        if ffi.is_null(nsapp) { << }
+        ev := pm_msg_ptr_0(rt.ms, nsapp, pm_sel_reg(rt.sel, &"currentEvent"))
+        if ffi.is_null(ev) { << }
+        ev_ty := pm_msg_u64_0(rt.ms, ev, pm_sel_reg(rt.sel, &"type"))
+        if ev_ty != u64(1) && ev_ty != u64(6) { << }
+        $nswin := pm_msg_ptr_0(rt.ms, ev, pm_sel_reg(rt.sel, &"window"))
+        if ffi.is_null(nswin) {
+            targets := pm_prompt_windows(&rt, nsapp)
+            if targets.len > 0 { nswin = targets[0] }
+        }
+        if !ffi.is_null(nswin) {
+            pm_msg_void_1p(rt.ms, nswin, pm_sel_reg(rt.sel, &"performWindowDragWithEvent:"), ev)
+        }
+    }
+}
+
+pub fn host_native_sync_window_opacity(opaque bool) {
+    _ := opaque
+    rt := pm_load_rt(true)
+    if !rt.ok { << }
+    unsafe {
+        $pool := ffi.null()
+        if !ffi.is_null(rt.push) { pool = pm_pool_push(rt.push) }
+        c_nsapp := pm_get_class(rt.cls, &"NSApplication")
+        if !ffi.is_null(c_nsapp) {
+            nsapp := pm_msg_ptr_0(rt.ms, c_nsapp, pm_sel_reg(rt.sel, &"sharedApplication"))
+            if !ffi.is_null(nsapp) {
+                targets := pm_prompt_windows(&rt, nsapp)
+                for ti in 0:targets.len {
+                    pm_make_window_non_opaque(&rt, targets[ti])
+                }
+                c_catx := pm_get_class(rt.cls, &"CATransaction")
+                if !ffi.is_null(c_catx) {
+                    pm_msg_void_0(rt.ms, c_catx, pm_sel_reg(rt.sel, &"flush"))
+                }
+            }
+        }
+        if !ffi.is_null(rt.pop) && !ffi.is_null(pool) { pm_pool_pop(rt.pop, pool) }
+    }
+}
+
+pub fn host_native_set_always_on_top(on bool) bool {
+    rt := pm_load_rt(true)
+    if !rt.ok { << false }
+    $ok := false
+    unsafe {
+        $pool := ffi.null()
+        if !ffi.is_null(rt.push) { pool = pm_pool_push(rt.push) }
+        c_nsapp := pm_get_class(rt.cls, &"NSApplication")
+        if !ffi.is_null(c_nsapp) {
+            nsapp := pm_msg_ptr_0(rt.ms, c_nsapp, pm_sel_reg(rt.sel, &"sharedApplication"))
+            if !ffi.is_null(nsapp) {
+                targets := pm_prompt_windows(&rt, nsapp)
+                s_set_lvl := pm_sel_reg(rt.sel, &"setLevel:")
+                s_cb := pm_sel_reg(rt.sel, &"collectionBehavior")
+                s_set_cb := pm_sel_reg(rt.sel, &"setCollectionBehavior:")
+                lvl := pcore.sel_i(on, 3, 0)
+                for ti in 0:targets.len {
+                    nswin := targets[ti]
+                    pm_msg_void_1i(rt.ms, nswin, s_set_lvl, i64(lvl))
+                    cb := pm_msg_u64_0(rt.ms, nswin, s_cb)
+                    $new_cb := cb & ~u64(1 | 256)
+                    if on {
+                        // AppKit forbids setting CanJoinAllSpaces (1) and MoveToActiveSpace (2) together.
+                        new_cb = (cb & ~u64(2)) | u64(1 | 256)
+                    }
+                    pm_msg_void_1u(rt.ms, nswin, s_set_cb, new_cb)
+                    ok = true
+                }
+            }
+        }
+        if !ffi.is_null(rt.pop) && !ffi.is_null(pool) { pm_pool_pop(rt.pop, pool) }
+    }
+    << ok
+}
+
+pub fn host_native_window_level() int {
+    rt := pm_load_rt(false)
+    if !rt.ok { << 0 }
+    $lvl := 0
+    unsafe {
+        $pool := ffi.null()
+        if !ffi.is_null(rt.push) { pool = pm_pool_push(rt.push) }
+        c_nsapp := pm_get_class(rt.cls, &"NSApplication")
+        if !ffi.is_null(c_nsapp) {
+            nsapp := pm_msg_ptr_0(rt.ms, c_nsapp, pm_sel_reg(rt.sel, &"sharedApplication"))
+            if !ffi.is_null(nsapp) {
+                targets := pm_prompt_windows(&rt, nsapp)
+                if targets.len > 0 {
+                    lvl = int(pm_msg_i64_0(rt.ms, targets[0], pm_sel_reg(rt.sel, &"level")))
+                }
+            }
+        }
+        if !ffi.is_null(rt.pop) && !ffi.is_null(pool) { pm_pool_pop(rt.pop, pool) }
+    }
+    << lvl
+}
+
+pub fn host_native_mouse_left_down() bool {
+    rt := pm_load_rt(false)
+    if !rt.ok { << false }
+    $down := false
+    unsafe {
+        c_nsev := pm_get_class(rt.cls, &"NSEvent")
+        if !ffi.is_null(c_nsev) {
+            btns := pm_msg_u64_0(rt.ms, c_nsev, pm_sel_reg(rt.sel, &"pressedMouseButtons"))
+            down = (btns & u64(1)) != u64(0)
+        }
+    }
+    << down
+}
+
+pub fn host_native_query_geometry(out_win $&pcore.WindowRect, out_vis $&pcore.WindowRect, out_mx $&int, out_my $&int, out_bottom_up $&bool) bool {
+    rt := pm_load_rt(false)
+    if !rt.ok { << false }
+    $ok := false
+    unsafe {
+        $pool := ffi.null()
+        if !ffi.is_null(rt.push) { pool = pm_pool_push(rt.push) }
+        c_nsapp := pm_get_class(rt.cls, &"NSApplication")
+        if !ffi.is_null(c_nsapp) {
+            nsapp := pm_msg_ptr_0(rt.ms, c_nsapp, pm_sel_reg(rt.sel, &"sharedApplication"))
+            if !ffi.is_null(nsapp) {
+                targets := pm_prompt_windows(&rt, nsapp)
+                if targets.len > 0 {
+                    nswin := targets[0]
+                    fr := pm_msg_rect_0(&rt, nswin, pm_sel_reg(rt.sel, &"frame"))
+                    $scr := pm_msg_ptr_0(rt.ms, nswin, pm_sel_reg(rt.sel, &"screen"))
+                    if ffi.is_null(scr) {
+                        c_nsscr := pm_get_class(rt.cls, &"NSScreen")
+                        if !ffi.is_null(c_nsscr) {
+                            scr = pm_msg_ptr_0(rt.ms, c_nsscr, pm_sel_reg(rt.sel, &"mainScreen"))
+                        }
+                    }
+                    if !ffi.is_null(scr) {
+                        vf := pm_msg_rect_0(&rt, scr, pm_sel_reg(rt.sel, &"visibleFrame"))
+                        out_win.x = int(fr.origin.x)
+                        out_win.y = int(fr.origin.y)
+                        out_win.w = int(fr.size.width)
+                        out_win.h = int(fr.size.height)
+                        out_vis.x = int(vf.origin.x)
+                        out_vis.y = int(vf.origin.y)
+                        out_vis.w = int(vf.size.width)
+                        out_vis.h = int(vf.size.height)
+                        c_nsev := pm_get_class(rt.cls, &"NSEvent")
+                        if !ffi.is_null(c_nsev) {
+                            mp := pm_msg_point_0(&rt, c_nsev, pm_sel_reg(rt.sel, &"mouseLocation"))
+                            *out_mx = int(mp.x)
+                            *out_my = int(mp.y)
+                        }
+                        *out_bottom_up = true
+                        ok = out_vis.w > 0 && out_vis.h > 0
+                    }
+                }
+            }
+        }
+        if !ffi.is_null(rt.pop) && !ffi.is_null(pool) { pm_pool_pop(rt.pop, pool) }
+    }
+    << ok
+}
+
+pub fn host_native_set_window_rect(r pcore.WindowRect) bool {
+    rt := pm_load_rt(false)
+    if !rt.ok || r.w <= 0 || r.h <= 0 { << false }
+    $ok := false
+    unsafe {
+        $pool := ffi.null()
+        if !ffi.is_null(rt.push) { pool = pm_pool_push(rt.push) }
+        c_nsapp := pm_get_class(rt.cls, &"NSApplication")
+        if !ffi.is_null(c_nsapp) {
+            nsapp := pm_msg_ptr_0(rt.ms, c_nsapp, pm_sel_reg(rt.sel, &"sharedApplication"))
+            if !ffi.is_null(nsapp) {
+                targets := pm_prompt_windows(&rt, nsapp)
+                if targets.len > 0 {
+                    nswin := targets[0]
+                    mr := MacRect{
+                        origin: MacPoint{x: f64(r.x), y: f64(r.y)},
+                        size: MacSize{width: f64(r.w), height: f64(r.h)}
+                    }
+                    pm_msg_void_rect_b(rt.ms, nswin, pm_sel_reg(rt.sel, &"setFrame:display:"), mr, u8(1))
+                    pm_make_window_non_opaque(&rt, nswin)
+                    ok = true
+                }
+            }
+        }
+        if !ffi.is_null(rt.pop) && !ffi.is_null(pool) { pm_pool_pop(rt.pop, pool) }
+    }
+    << ok
+}
+
 fn fb_zerocopy_map() u64 { << u64(0) }
 
 fn fb_zerocopy_present(y0 int, y1 int) bool {

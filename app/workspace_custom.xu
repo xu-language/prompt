@@ -1,0 +1,258 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+pvt #prompt/vt
+
+// Live customization handlers bridging OSC 1337 kv sequences, UI prefs, and config persistence.
+
+pub fn (a $&PromptApp) reset_custom_ui_overrides() {
+    a.cfg.custom_bg = -1
+    a.cfg.custom_fg = -1
+    a.cfg.custom_cursor = -1
+    a.cfg.custom_selection = -1
+    a.cfg.custom_accent = -1
+    a.cfg.custom_ansi = pcore.empty_custom_ansi()
+    a.cfg.font_family = "JetBrains Mono"
+    a.cfg.background_opacity_pct = 100
+    for i in 0:a.panes.len {
+        a.panes[i].term.osc.dynamic_fg = -1
+        a.panes[i].term.osc.dynamic_bg = -1
+        a.panes[i].term.osc.dynamic_cursor = -1
+        for ai in 0:16 { a.panes[i].term.osc.dynamic_ansi[ai] = -1 }
+    }
+    a.propagate_config_to_panes()
+}
+
+pub fn (a $&PromptApp) set_active_tab_title(raw_title &string) {
+    if a.tabs.len == 0 { << }
+    ti := pcore.clamp_i(a.active_tab, 0, a.tabs.len - 1)
+    low := pcore.to_lower_ascii(raw_title)
+    if low.len == 0 || low == "reset" || low == "auto" {
+        a.tabs[ti].custom_title = false
+        base := pcore.shell_display_name(&a.cfg.shell_name)
+        a.tabs[ti].title = pcore.sel_s(ti == 0, base + "", base + " #" + str(ti + 1))
+    } else {
+        a.tabs[ti].custom_title = true
+        a.tabs[ti].title = *raw_title + ""
+    }
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&PromptApp) set_locale_tag(tag string) {
+    a.cfg.locale_tag = tag
+    a.cfg.locale_explicit = true
+    a.locale = pi18n.parse_locale_tag(&a.cfg.locale_tag)
+    a.mark_config_changed()
+}
+
+pub fn (a $&PromptApp) save_config_with_toast() bool {
+    ok := plat.platform_save_config(&a.cfg)
+    if ok {
+        a.prefs_saved_flash = true
+        a.show_toast("config.xun", plat.platform_resolved_config_path(&a.cfg))
+    } else {
+        a.show_toast("config.xun", "Failed to save configuration")
+    }
+    a.needs_full_redraw = true
+    << ok
+}
+
+pub fn (a &PromptApp) available_font_families() []string {
+    os_id := xu_target_os()
+    if os_id == plat.PLAT_MACOS {
+        << ["JetBrains Mono", "Menlo", "Monaco", "SF Mono"]
+    }
+    if os_id == plat.PLAT_WINDOWS {
+        << ["JetBrains Mono", "Consolas", "Cascadia Mono", "Courier New"]
+    }
+    << ["JetBrains Mono", "DejaVu Sans Mono", "Ubuntu Mono", "Liberation Mono", "Fira Code"]
+}
+
+pub fn (a $&PromptApp) cycle_font_family() {
+    list := a.available_font_families()
+    cur_low := pcore.to_lower_ascii(&a.cfg.font_family)
+    $next := list[0]
+    for i in 0:list.len {
+        li_low := pcore.to_lower_ascii(&list[i])
+        if li_low == cur_low {
+            if i + 1 < list.len { next = list[i + 1] }
+            else { next = list[0] }
+            <-
+        }
+    }
+    a.cfg.font_family = next
+    a.mark_config_changed()
+}
+
+pub fn (a $&PromptApp) apply_osc_kv(kv &string) {
+    eq := pcore.index_of_byte(kv, 61, 0)
+    if eq <= 0 { << }
+    k_raw := (*kv)[0:eq]
+    v := (*kv)[eq + 1 : kv.len]
+    k := pcore.to_lower_ascii(&k_raw)
+    vlow := pcore.to_lower_ascii(&v)
+    if k == "reset" {
+        a.reset_custom_ui_overrides()
+        <<
+    }
+    if k == "save" {
+        _ := a.save_config_with_toast()
+        <<
+    }
+    if k == "equalize" {
+        a.equalize_tab_splits()
+        <<
+    }
+    if k == "export" {
+        _ := a.export_active_pane_transcript()
+        <<
+    }
+    if k == "toolbelt" {
+        a.toolbelt_open = pcore.parse_bool_val(&vlow, !a.toolbelt_open)
+        a.needs_full_redraw = true
+        <<
+    }
+    if k == "readonly" {
+        pi := a.active_pane_index()
+        if pi >= 0 {
+            a.panes[pi].read_only = pcore.parse_bool_val(&vlow, !a.panes[pi].read_only)
+            a.needs_full_redraw = true
+        }
+        <<
+    }
+    if k == "tab_title" {
+        a.set_active_tab_title(&v)
+        <<
+    }
+    if k == "cursor" {
+        a.set_cursor_shape(pcore.parse_cursor_shape(&vlow))
+        <<
+    }
+    if k == "pin" || k == "always_on_top" || k == "always-on-top" || k == "topmost" {
+        $on := a.cfg.always_on_top
+        if vlow == "toggle" { on = !a.cfg.always_on_top }
+        else { on = pcore.parse_bool_val(&vlow, a.cfg.always_on_top) }
+        a.set_always_on_top(on)
+        <<
+    }
+    if k == "snap" || k == "window_snap" || k == "window-snap" {
+        if vlow == "toggle" {
+            a.request_window_snap(pcore.SNAP_TOP)
+            <<
+        }
+        sm := pcore.parse_snap_mode(&vlow)
+        if sm >= 0 { a.request_window_snap(sm) }
+        <<
+    }
+    if k == "magnetic_snap" || k == "magnetic-snap" || k == "edge_snap" || k == "edge-snap" {
+        if vlow == "toggle" { a.cfg.magnetic_snap = !a.cfg.magnetic_snap }
+        else { a.cfg.magnetic_snap = pcore.parse_bool_val(&vlow, a.cfg.magnetic_snap) }
+        a.mark_config_changed()
+        <<
+    }
+    old_w := a.cfg.window_width
+    old_h := a.cfg.window_height
+    if pcore.apply_config_kv($&a.cfg, &k, &v) {
+        if a.cfg.window_width != old_w || a.cfg.window_height != old_h {
+            a.width = a.cfg.window_width
+            a.height = a.cfg.window_height
+            a.want_window_resize = true
+        }
+        a.propagate_config_to_panes()
+    }
+}
+
+fn (a $&PromptApp) apply_prompt_ui_cmd(raw_cmd &string) {
+    words := pcore.split_cli_args(raw_cmd)
+    if words.len == 0 { << }
+    sub := pcore.to_lower_ascii(&words[0])
+    if sub == "reset" || sub == "save" || sub == "equalize" || sub == "export" {
+        kv := sub + "=1"
+        a.apply_osc_kv(&kv)
+        <<
+    }
+    if sub == "pin" && words.len == 1 {
+        kv := "pin=toggle"
+        a.apply_osc_kv(&kv)
+        <<
+    }
+    if (sub == "snap" || sub == "visor") && words.len == 1 {
+        kv := pcore.sel_s(sub == "visor", "snap=top", "snap=toggle")
+        a.apply_osc_kv(&kv)
+        <<
+    }
+    if words.len < 2 { << }
+    if sub == "theme" {
+        a.set_theme_by_name(words[1] + "")
+        <<
+    }
+    if sub == "profile" {
+        _ := a.apply_profile(words[1] + "")
+        <<
+    }
+    if sub == "ansi" && words.len >= 3 {
+        kv := "ansi_" + words[1] + "=" + words[2]
+        a.apply_osc_kv(&kv)
+        <<
+    }
+    if sub == "font-family" || sub == "title" || sub == "xush-prompt" || sub == "prompt" {
+        $acc := ""
+        for i in 1:words.len {
+            if i > 1 { acc.push_byte(32) }
+            acc = acc + words[i]
+        }
+        kv_k := pcore.sel_s(sub == "title", "tab_title", pcore.sel_s(sub == "font-family", "font_family", "xush_prompt"))
+        kv := kv_k + "=" + acc
+        a.apply_osc_kv(&kv)
+        <<
+    }
+    if sub == "bg" || sub == "fg" || sub == "cursor-color" || sub == "selection" {
+        kv_k := pcore.sel_s(sub == "bg", "custom_bg", pcore.sel_s(sub == "fg", "custom_fg", pcore.sel_s(sub == "cursor-color", "custom_cursor", "custom_selection")))
+        kv := kv_k + "=" + words[1]
+        a.apply_osc_kv(&kv)
+        <<
+    }
+    kv := sub + "=" + words[1]
+    a.apply_osc_kv(&kv)
+}
+
+fn (a $&PromptApp) apply_single_osc_profile_req(req &string) {
+    if req.len == 0 { << }
+    if pcore.starts_with(req, "kv:") && req.len > 3 {
+        kv := (*req)[3:req.len]
+        a.apply_osc_kv(&kv)
+    } else if pcore.starts_with(req, "ui:") && req.len > 3 {
+        ucmd := (*req)[3:req.len]
+        a.apply_prompt_ui_cmd(&ucmd)
+    } else if pcore.starts_with(req, "theme:") && req.len > 6 {
+        a.set_theme_by_name((*req)[6:req.len])
+    } else if !a.apply_profile(*req + "") {
+        a.set_theme_by_name(*req + "")
+    }
+}
+
+pub fn (a $&PromptApp) sync_osc_ui_requests() {
+    for i in 0:a.panes.len {
+        batch := a.panes[i].term.osc.requested_profile + ""
+        if batch.len > 0 {
+            a.panes[i].term.osc.requested_profile = ""
+            $pos := 0
+            while pos < batch.len {
+                $nl := pcore.index_of_byte(&batch, 10, pos)
+                if nl < 0 { nl = batch.len }
+                item := batch[pos:nl]
+                a.apply_single_osc_profile_req(&item)
+                pos = nl + 1
+            }
+        }
+        nlen := a.panes[i].term.osc.notifications.len
+        if nlen > 0 {
+            nt := a.panes[i].term.osc.notifications[nlen - 1].title + ""
+            nb := a.panes[i].term.osc.notifications[nlen - 1].body + ""
+            a.panes[i].term.osc.notifications = []pvt.OscNotification{}
+            a.show_toast(nt, nb)
+        }
+    }
+}
