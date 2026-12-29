@@ -59,7 +59,7 @@ fn run_headless_or_smoke(
     init_cmd &string
 ) int {
     $fonts := prend.font_context_new_with_family(cfg.font_family + "", cfg.font_size, !is_smoke)
-    cwd := pcore.sel_s(cfg.startup_cwd.len > 0, plat.platform_expand_path(&cfg.startup_cwd), "/tmp")
+    cwd := pcore.sel_s(cfg.startup_cwd.len > 0, plat.platform_expand_path(&cfg.startup_cwd), plat.platform_initial_cwd())
     $app := papp.app_new(cfg.window_width, cfg.window_height, cfg, cwd)
     app.prefs_open = open_prefs
     app.palette_open = open_palette

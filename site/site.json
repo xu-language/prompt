@@ -1,0 +1,165 @@
+{
+  "id": "prompt",
+  "name": "Prompt",
+  "domain": "https://prompt.xulang.org",
+  "repo": "https://github.com/xulang-org/prompt",
+  "category": "system",
+  "status": "active",
+  "accent_dark": "#FF385C",
+  "short_title": {
+    "en": "Pure-Xu GPU Terminal Emulator, VT500 Engine & xush Shell",
+    "zh": "纯 Xu GPU 终端模拟器、VT500 引擎与 xush Shell"
+  },
+  "eyebrow": {
+    "en": "v{{version}} · Xu SDK v{{xu_sdk}} · MIT License · 11 Acyclic Packages",
+    "zh": "v{{version}} · Xu SDK v{{xu_sdk}} · MIT 开源 · 11 个无环分层模块"
+  },
+  "headline_html": {
+    "en": "Prom<span class=\"accent\">pt</span>",
+    "zh": "令台 · Prom<span class=\"accent\">pt</span>"
+  },
+  "tagline": {
+    "en": "Standalone pure-Xu cross-platform GPU/framebuffer terminal emulator, DEC VT500 engine, native PTY multiplexer, and POSIX-compatible xush shell.",
+    "zh": "零外部依赖的纯 Xu 跨平台 GPU/帧缓冲终端模拟器、DEC VT500 状态机、多后端原生 PTY 复用器与 POSIX 兼容 xush Shell。"
+  },
+  "og_badges": ["VT500 + SIMD", "POSIX / ConPTY", "xush + ZLE", "10 Targets"],
+  "mark_path": "/assets/prompt_mark.svg",
+  "favicon_path": "/assets/prompt_mark.svg",
+  "nav": [
+    { "href": "/", "label": { "en": "Overview", "zh": "概览" } },
+    { "href": "/docs/", "label": { "en": "Docs", "zh": "文档" } },
+    { "href": "/xush/", "label": { "en": "xush Shell", "zh": "xush Shell" } },
+    { "href": "/targets/", "label": { "en": "Targets", "zh": "多端矩阵" } }
+  ],
+  "ctas": [
+    { "href": "/docs/readme/", "label": { "en": "Documentation", "zh": "架构与文档" } },
+    { "href": "/xush/", "label": { "en": "xush Shell", "zh": "xush Shell" } },
+    { "href": "/targets/", "label": { "en": "Platform Matrix", "zh": "多端矩阵" } }
+  ],
+  "showcase": {
+    "type": "gallery",
+    "title": { "en": "Live Terminal Renders · Built from Pure Xu", "zh": "令台 Prompt 实机渲染截图 · Pure Xu" },
+    "items": [
+      {
+        "label": { "en": "Split Workspace", "zh": "分屏工作区" },
+        "image": "/assets/showcase-workspace.webp",
+        "caption": {
+          "en": "Obsidian Dark lifted connected tab strip, binary-tree split panes, OSC 133 gutter badges, and true macOS through-window translucency.",
+          "zh": "曜石暗夜连通式抬起标签栏、二叉树分屏、OSC 133 语义侧栏徽章与真透窗半透明效果。"
+        },
+        "tags": ["1280×800", "Obsidian Dark", "VT500 + SIMD"]
+      },
+      {
+        "label": { "en": "#ui/widgets Preferences", "zh": "原生设置弹窗" },
+        "image": "/assets/showcase-prefs.webp",
+        "caption": {
+          "en": "5-tab #ui/widgets Settings Modal with live opacity & dim sliders, 8 themes, ANSI palette hex editor, and 26-slot keybinding recorder.",
+          "zh": "基于 #ui/widgets 构建的 5 页签设置弹窗：不透明度/失焦变暗滑块、8 套主题、ANSI 色槽编辑与 26 项快捷键录制。"
+        },
+        "tags": ["#ui/widgets", "5 Tabs", "Live config.xun"]
+      },
+      {
+        "label": { "en": "Paper Light & Toolbelt", "zh": "宣纸白与工具侧栏" },
+        "image": "/assets/showcase-light.webp",
+        "caption": {
+          "en": "Paper Light mode with docked Toolbelt sidebar for OSC 133 prompt marks, paste history, and quick workspace actions.",
+          "zh": "宣纸白浅色主题搭配停靠式工具侧栏，一站管理 OSC 133 命令标记、粘贴历史与快捷工作区操作。"
+        },
+        "tags": ["Paper Light", "Toolbelt", "OSC 133"]
+      }
+    ]
+  },
+  "metrics": [
+    { "value": "11", "label": { "en": "Acyclic Packages", "zh": "无环分层包" } },
+    { "value": "VT500", "label": { "en": "u8x16 SIMD Parser", "zh": "SIMD 状态机" } },
+    { "value": "4 Backends", "label": { "en": "POSIX · ConPTY · XUOS · xush", "zh": "多端 PTY 后端" } },
+    { "value": "10 Targets", "label": { "en": "Desktop · XUOS · Headless", "zh": "全端运行目标" } }
+  ],
+  "cards": [
+    {
+      "kicker": { "en": "DEC VT500 + SIMD", "zh": "高性能解析" },
+      "title": { "en": "14-State Parser & Reflow Grid", "zh": "14 状态机与软换行重排" },
+      "body_html": {
+        "en": "<code>u8x16</code> SIMD ASCII fast-path, UAX #11/#29 wide glyphs, O(1) scrollback ring, alt-screen, and OSC 8/52/133/1337.",
+        "zh": "<code>u8x16</code> SIMD 快路径、UAX #11/#29 宽字符与字素簇、O(1) 回滚环、主备双屏及 OSC 8/52/133/1337。"
+      },
+      "tags": ["u8x16 SIMD", "OSC 133", "TrueColor"],
+      "href": "/docs/readme/"
+    },
+    {
+      "kicker": { "en": "Native PTY", "zh": "原生伪终端" },
+      "title": { "en": "POSIX, ConPTY & XUOS Channels", "zh": "四后端统一复用" },
+      "body_html": {
+        "en": "Unifies <code>openpty</code>/<code>TIOCSWINSZ</code>, Windows ConPTY, XUOS Ring-3 <code>XuChannel</code>, and deterministic in-process <code>xush</code>.",
+        "zh": "统一封装 POSIX <code>openpty</code>、Windows ConPTY、XUOS Ring-3 通道及内置零依赖 <code>xush</code>。"
+      },
+      "tags": ["POSIX PTY", "ConPTY", "Foreground vi"],
+      "href": "/targets/"
+    },
+    {
+      "kicker": { "en": "Shell & ZLE", "zh": "交互式 Shell" },
+      "title": { "en": "xush Engine & Ghost Suggestions", "zh": "xush 语言与行编辑" },
+      "body_html": {
+        "en": "Pipelines, redirects, globs, <code>if/for</code>, functions, 40+ builtins (incl. POSIX <code>ls -l</code>), syntax highlight &amp; <code>Ctrl+R</code>.",
+        "zh": "支持管道、重定向、通配符、<code>if/for</code>、函数、40+ 内置命令（含 POSIX <code>ls -l</code>）、高亮与 <code>Ctrl+R</code>。"
+      },
+      "tags": ["POSIX-like", "Autosuggest", "Completions"],
+      "href": "/xush/"
+    },
+    {
+      "kicker": { "en": "Workspace & UX", "zh": "桌面工作区" },
+      "title": { "en": "Pin, Snap, Splits & Customization", "zh": "置顶、吸附与全自定义" },
+      "body_html": {
+        "en": "Lifted tabs, draggable splits, Always-on-Top, magnetic/Visor snap, translucent Metal window, and live <code>config.xun</code>.",
+        "zh": "抬起标签栏、可拖拽分屏、窗口置顶、磁吸/顶部下拉吸附、Metal 真透窗与实时 <code>config.xun</code>。"
+      },
+      "tags": ["MIT License", "config.xun", "3 Locales"],
+      "href": "/docs/readme/"
+    }
+  ],
+  "quickstart": {
+    "title": { "en": "Install via Homebrew, Build & Run Self-Tests", "zh": "Homebrew 安装、编译与自检" },
+    "link": "/docs/readme/",
+    "link_label": { "en": "Full Docs", "zh": "完整文档" },
+    "lang": "sh",
+    "lines": [
+      "brew install xulang-org/tap/prompt",
+      "prompt --version && prompt --smoke && xush --version",
+      "make build && make test && make check"
+    ]
+  },
+  "bridge": {
+    "title": { "en": "Powered by #ui/widgets, #gpu, and the Xu ecosystem", "zh": "基于 #ui/widgets、#gpu 与 Xu 原生生态构建" },
+    "body": {
+      "en": "Explore Xu language documentation, XUUI design standards, and sibling engines including XUOS, XuBox, and Horizon.",
+      "zh": "前往 xulang.org 查阅 Xu 语言文档、XUUI 设计规范以及 XUOS、XuBox、Horizon 等生态项目。"
+    },
+    "href": { "en": "https://xulang.org/ecosystem/", "zh": "https://xulang.org/zh/ecosystem/" },
+    "cta": { "en": "Explore Xu Ecosystem", "zh": "探索 Xu 生态" }
+  },
+  "docs": [
+    { "slug": "readme", "source": "README.md", "source_zh": "README.zh-CN.md", "group": { "en": "Guide", "zh": "指南" }, "title": { "en": "Architecture & Guide", "zh": "架构与使用指南" }, "summary": { "en": "11-package DAG, UI customization channels, CLI flags, and build verification.", "zh": "11 包无环架构、界面自定义体系、CLI 参数与构建门禁。" } },
+    { "slug": "references", "source": "REFERENCES.md", "source_zh": "REFERENCES.md", "group": { "en": "Standards", "zh": "标准" }, "title": { "en": "References & Standards", "zh": "技术标准与致谢" }, "summary": { "en": "ECMA-48, DEC VT500, XTerm/iTerm2 OSC, UAX #11/#29, POSIX, ConPTY & RFC 8439.", "zh": "ECMA-48、DEC VT500、XTerm/iTerm2 OSC、UAX #11/#29、POSIX、ConPTY 与 RFC 8439。" } },
+    { "slug": "contributing", "source": "CONTRIBUTING.md", "source_zh": "CONTRIBUTING.md", "group": { "en": "Community", "zh": "贡献" }, "title": { "en": "Contributing Guide", "zh": "贡献指南" }, "summary": { "en": "MIT license workflow, checks, and pull request verification rules.", "zh": "MIT 开源协作流程、分层检查与 PR 验证规范。" } }
+  ],
+  "pages": [
+    {
+      "slug": "xush",
+      "title": { "en": "xush Interactive Shell", "zh": "xush 交互式 Shell" },
+      "summary": { "en": "Standalone POSIX-compatible shell shipped inside every Prompt release archive.", "zh": "随 Prompt 发布包同步分发的独立 POSIX 兼容 Shell。" },
+      "html": {
+        "en": "<h1><code>xush</code> — Interactive POSIX-Compatible Shell</h1><p class=\"xu-hero-lead\" style=\"margin:0 0 24px;max-width:none;\">Built into Prompt and also compiled as a standalone CLI binary (<code>xush</code>) with live syntax highlighting, ghost autosuggestions, 40+ builtins, and foreground PTY handoff for <code>vi</code>/<code>vim</code>/<code>htop</code>.</p><section class=\"xu-panel\"><div class=\"xu-panel-head\"><span>xush quick tour</span><a href=\"/docs/readme/\">Read Architecture →</a></div><pre><code>xush -c \"printf 'alpha\\nbeta\\nalpha\\n' | grep alpha | wc -l\"\nui theme tokyo-night; ui opacity 86; ui snap visor; ui save\nls -lh; history; alias ll='ls -lh'</code></pre></section>",
+        "zh": "<h1><code>xush</code> — 交互式 POSIX 兼容 Shell</h1><p class=\"xu-hero-lead\" style=\"margin:0 0 24px;max-width:none;\">既可作为 Prompt 内置进程内 Shell 运行，也可作为独立命令行二进制（<code>xush</code>）使用，内置实时语法高亮、幽灵自动建议、40+ 内置命令及 <code>vi</code>/<code>vim</code>/<code>htop</code> 前台 PTY 接管。</p><section class=\"xu-panel\"><div class=\"xu-panel-head\"><span>xush 快速体验</span><a href=\"/zh/docs/readme/\">查看架构文档 →</a></div><pre><code>xush -c \"printf 'alpha\\nbeta\\nalpha\\n' | grep alpha | wc -l\"\nui theme tokyo-night; ui opacity 86; ui snap visor; ui save\nls -lh; history; alias ll='ls -lh'</code></pre></section>"
+      }
+    },
+    {
+      "slug": "targets",
+      "title": { "en": "Multi-Platform Matrix", "zh": "多端运行目标矩阵" },
+      "summary": { "en": "12 release artifacts spanning macOS, Linux, Windows, and XUOS Ring-3.", "zh": "覆盖 macOS、Linux、Windows 与 XUOS Ring-3 的 12 个发布产物。" },
+      "html": {
+        "en": "<h1>Multi-Platform &amp; Release Matrix</h1><div class=\"table-scroll\"><table><thead><tr><th>Target</th><th>PTY Backend</th><th>Display / Window</th><th>Release Archive</th></tr></thead><tbody><tr><td><code>macos-arm64</code> / <code>macos-x64</code></td><td>POSIX <code>openpty</code> + <code>xush</code></td><td><code>#window</code> / Metal translucent</td><td><code>prompt-*-macos-*.tar.gz</code> + <code>Prompt.app</code></td></tr><tr><td><code>linux-x64</code> / <code>linux-arm64</code></td><td>POSIX <code>openpty</code> + <code>xush</code></td><td><code>#window</code> (X11) / headless</td><td><code>prompt-*-linux-*.tar.gz</code></td></tr><tr><td><code>linux-riscv64</code> / <code>linux-loongarch64</code></td><td>POSIX <code>openpty</code> + <code>xush</code></td><td><code>#window</code> / headless</td><td><code>prompt-*-linux-*.tar.gz</code></td></tr><tr><td><code>windows-x64</code> / <code>windows-arm64</code></td><td>ConPTY + pipe fallback + <code>xush.exe</code></td><td><code>#window</code> (Win32) / headless</td><td><code>prompt-*-windows-*.zip</code></td></tr><tr><td><code>xuos-x64</code> / <code>xuos-arm64</code></td><td>Ring-3 <code>XuChannel</code> + <code>xush</code></td><td><code>XuRing</code> + VMO framebuffer</td><td><code>prompt-*-xuos-*.tar.gz</code> (<code>.xex</code>)</td></tr></tbody></table></div>",
+        "zh": "<h1>多端编译与发布矩阵</h1><div class=\"table-scroll\"><table><thead><tr><th>目标平台</th><th>PTY 后端</th><th>窗口 / 显示</th><th>发布产物</th></tr></thead><tbody><tr><td><code>macos-arm64</code> / <code>macos-x64</code></td><td>POSIX <code>openpty</code> + <code>xush</code></td><td><code>#window</code> / Metal 真透窗</td><td><code>prompt-*-macos-*.tar.gz</code> + <code>Prompt.app</code></td></tr><tr><td><code>linux-x64</code> / <code>linux-arm64</code></td><td>POSIX <code>openpty</code> + <code>xush</code></td><td><code>#window</code> (X11) / 无头</td><td><code>prompt-*-linux-*.tar.gz</code></td></tr><tr><td><code>linux-riscv64</code> / <code>linux-loongarch64</code></td><td>POSIX <code>openpty</code> + <code>xush</code></td><td><code>#window</code> / 无头</td><td><code>prompt-*-linux-*.tar.gz</code></td></tr><tr><td><code>windows-x64</code> / <code>windows-arm64</code></td><td>ConPTY + 管道回退 + <code>xush.exe</code></td><td><code>#window</code> (Win32) / 无头</td><td><code>prompt-*-windows-*.zip</code></td></tr><tr><td><code>xuos-x64</code> / <code>xuos-arm64</code></td><td>Ring-3 <code>XuChannel</code> + <code>xush</code></td><td><code>XuRing</code> + VMO 帧缓冲</td><td><code>prompt-*-xuos-*.tar.gz</code> (<code>.xex</code>)</td></tr></tbody></table></div>"
+      }
+    }
+  ]
+}

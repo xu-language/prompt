@@ -190,6 +190,28 @@ pub fn platform_expand_path(raw &string) string {
     << t
 }
 
+pub fn platform_temp_dir() string {
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS { << "/tmp" }
+    if os_id == PLAT_WINDOWS {
+        $raw := strings.trim_space(&os.getenv("TEMP"))
+        if raw.len == 0 { raw = strings.trim_space(&os.getenv("TMP")) }
+        if raw.len == 0 { raw = strings.trim_space(&os.getenv("USERPROFILE")) }
+        if raw.len == 0 { raw = "." }
+        $norm := ""
+        for i in 0:raw.len {
+            b := raw[i] & 255
+            if b == 92 { norm.push_byte(47) } else { norm.push_byte(b) }
+        }
+        while norm.len > 1 && (norm[norm.len - 1] & 255) == 47 {
+            norm = norm[0 : norm.len - 1]
+        }
+        _ := platform_ensure_dir(norm + "")
+        << norm
+    }
+    << "/tmp"
+}
+
 pub fn platform_initial_cwd() string {
     if xu_target_os() == PLAT_XUOS { << "/tmp" }
     pwd := os.getenv("PWD")

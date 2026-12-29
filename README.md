@@ -1,6 +1,9 @@
 # Prompt (令台)
 
-**Prompt** (`org.xulang.prompt`, Chinese brand **令台**) is a standalone, pure-Xu cross-platform GPU/framebuffer terminal emulator, DEC VT500 state-machine engine, multi-backend native PTY multiplexer, embeddable `TermView` widget, and POSIX-compatible interactive shell (`xush`).
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Xu Ecosystem](https://img.shields.io/badge/Xu-Ecosystem-E11D48.svg)](https://prompt.xulang.org)
+
+**Prompt** (`org.xulang.prompt`, Chinese brand **令台**) is a standalone, pure-Xu cross-platform GPU/framebuffer terminal emulator, DEC VT500 state-machine engine, multi-backend native PTY multiplexer, embeddable `TermView` widget, and POSIX-compatible interactive shell (`xush`). Website: [prompt.xulang.org](https://prompt.xulang.org).
 
 ## Architecture
 
@@ -39,6 +42,14 @@ python3 scripts/check_layering.py
 python3 scripts/check_version.py
 ```
 
+## References & Acknowledgments
+
+See [REFERENCES.md](REFERENCES.md) for the complete bibliography of terminal emulation, Unicode, POSIX, ConPTY, and RFC specifications implemented by Prompt and `xush` (with exact source module mappings).
+
+## Contributing & Ecosystem
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Prompt is part of the official [Xu Ecosystem](https://xulang.org/ecosystem/).
+
 ## License
 
-MIT License. Bundled fonts in `assets/` are licensed under SIL OFL 1.1 / Apache 2.0 (see `assets/FONT_LICENSE.txt`).
+[MIT License](LICENSE) — Copyright (c) 2026 xulang-org. Bundled fonts in `assets/` are licensed under SIL OFL 1.1 / Apache 2.0 (see [`assets/FONT_LICENSE.txt`](assets/FONT_LICENSE.txt)).

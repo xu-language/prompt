@@ -254,7 +254,7 @@ pub fn (a $&PromptApp) export_active_pane_transcript() string {
     fname := "prompt-pane-" + str(a.panes[pi].id) + ".txt"
     $out_path := plat.plat_join_path(&dir, &fname)
     if !plat.atomic_write_file(out_path + "", txt + "") {
-        out_path = "/tmp/" + fname
+        out_path = plat.platform_temp_dir() + "/" + fname
         if !plat.atomic_write_file(out_path + "", txt + "") {
             a.show_toast("Export Failed", "Could not write transcript file")
             << ""

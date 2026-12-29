@@ -81,8 +81,9 @@ fn test_phase2_native_posix_pty(s $&TestSuite) {
 }
 
 fn test_phase3_xush_language_engine(s $&TestSuite) {
-    tmp_dir := "/tmp/prompt_xush_suite_" + str(os.getpid())
-    $env := psh.shell_env_new("/tmp")
+    base_tmp := plat.platform_temp_dir()
+    tmp_dir := base_tmp + "/prompt_xush_suite_" + str(os.getpid())
+    $env := psh.shell_env_new(base_tmp + "")
     _ := env.eval_line(&("rm -rf " + tmp_dir + "; mkdir -p " + tmp_dir), false)
     _ := env.eval_line(&("cd " + tmp_dir), false)
     s.check(env.cwd == tmp_dir, "xush mkdir -p and cd entered sandbox directory")
@@ -199,12 +200,13 @@ fn test_phase3_xush_language_engine(s $&TestSuite) {
     }
 
     // Cleanup sandbox
-    _ := env.eval_line(&("cd /tmp; rm -rf " + tmp_dir), false)
+    _ := env.eval_line(&("cd " + base_tmp + "; rm -rf " + tmp_dir), false)
 }
 
 fn test_phase4_completion_and_zle(s $&TestSuite) {
-    tmp_dir := "/tmp/prompt_comp_suite_" + str(os.getpid())
-    $env := psh.shell_env_new("/tmp")
+    base_tmp := plat.platform_temp_dir()
+    tmp_dir := base_tmp + "/prompt_comp_suite_" + str(os.getpid())
+    $env := psh.shell_env_new(base_tmp + "")
     _ := env.eval_line(&("rm -rf " + tmp_dir + "; mkdir -p " + tmp_dir + "/docs_dir; touch " + tmp_dir + "/note_file.txt"), false)
     _ := env.eval_line(&("cd " + tmp_dir), false)
 
@@ -276,7 +278,7 @@ fn test_phase4_completion_and_zle(s $&TestSuite) {
     _ := z.feed_input(&(ctrl_e + ctrl_u + ctrl_r + "target_99\r"))
     s.check(z.history[z.history.len - 1] == "printf 'search_target_99\\n'", "Ctrl+R reverse search matched and executed target command")
 
-    _ := env.eval_line(&("cd /tmp; rm -rf " + tmp_dir), false)
+    _ := env.eval_line(&("cd " + base_tmp + "; rm -rf " + tmp_dir), false)
 }
 
 fn test_phase5_workspace_ux_palette_and_selection(s $&TestSuite) {
@@ -370,7 +372,7 @@ fn test_phase5_workspace_ux_palette_and_selection(s $&TestSuite) {
     _ := app.close_active_pane_or_tab()
 
     // 5-tab iTerm2 Settings Modal Tab 0 (General): switch locale to en-US, toggle blink & save to --config path
-    tmp_cfg_path := "/tmp/prompt_prefs_test_" + str(os.getpid()) + ".xun"
+    tmp_cfg_path := plat.platform_temp_dir() + "/prompt_prefs_test_" + str(os.getpid()) + ".xun"
     app.cfg.config_path = tmp_cfg_path + ""
     app.prefs_open = true
     app.prefs_tab = 0
@@ -521,7 +523,7 @@ fn test_phase5_workspace_ux_palette_and_selection(s $&TestSuite) {
     s.check(app.cfg.theme_name != old_thm, "status bar theme pill cycled active color scheme")
     s.check(papp.stepper_hit(10, 10, 0, 0, 200, 28) == -1 && papp.stepper_hit(100, 10, 0, 0, 200, 28) == 0 && papp.stepper_hit(190, 10, 0, 0, 200, 28) == 1, "stepper_hit mapped minus/center/plus regions cleanly")
 
-    auto_cfg_path := "/tmp/prompt_auto_persist_" + str(os.getpid()) + ".xun"
+    auto_cfg_path := plat.platform_temp_dir() + "/prompt_auto_persist_" + str(os.getpid()) + ".xun"
     app.cfg.config_path = auto_cfg_path + ""
     app.auto_persist = true
     app.adjust_font_size(1)
@@ -633,7 +635,7 @@ fn test_custom_xushrc_and_prompt(s $&TestSuite) {
     s.check(pcore.index_of(&pf2, "fn> ", 0) >= 0 && z.env.last_exit == 1, "fn xush_prompt() rendered custom prompt without clobbering $?")
 
     // ~/.xushrc (via $XUSHRC) stdout OSC sequence propagates into live PromptApp theme
-    rc_path := "/tmp/prompt_test_xushrc_" + str(os.getpid())
+    rc_path := plat.platform_temp_dir() + "/prompt_test_xushrc_" + str(os.getpid())
     _ := plat.atomic_write_file(rc_path + "", "ui theme dracula\n")
     _ := os.setenv("XUSHRC", rc_path + "") >>> (err) {
         _ := err
@@ -712,12 +714,12 @@ fn test_lifted_connected_tabs(s $&TestSuite) {
     cfg.chrome_style = pcore.CHROME_FULL
     cfg.tab_bar_mode = pcore.TABBAR_TOP
     cfg.background_opacity_pct = 100
-    $app := papp.app_new(1120, 700, cfg, "/Users/dmy/work/xulang-org/prompt")
+    $app := papp.app_new(1120, 700, cfg, "/workspace/xulang-org/prompt")
     $raster := plat.sw_raster_new(1120, 700)
     $fonts := prend.font_context_new(14, false)
 
     // Concise basename label
-    app.panes[0].term.osc.cwd = "/Users/dmy/work/xulang-org/prompt"
+    app.panes[0].term.osc.cwd = "/workspace/xulang-org/prompt"
     app.panes[0].term.osc.window_title = ""
     s.check(app.resolved_tab_title(0) == "prompt", "lifted tab uses concise directory basename 'prompt'")
 

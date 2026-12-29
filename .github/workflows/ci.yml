@@ -1,0 +1,192 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+    tags-ignore:
+      - 'v*'
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prompt-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  check-and-cross:
+    name: Layering, Version, Hygiene & Cross Check
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify layering DAG, version metadata, and git hygiene
+        run: |
+          python3 scripts/check_layering.py
+          python3 scripts/check_version.py
+          python3 scripts/check_git_hygiene.py
+
+      - name: Cache Xu SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xu-sdk
+          key: prompt-xu-sdk-linux-x64-${{ hashFiles('xu.xun') }}
+
+      - name: Install pinned Xu SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/install_xu_sdk.py --target linux-x64 --dest "${{ runner.temp }}/xu-sdk" --github-env
+
+      - name: Cross-check all 10 prompt targets and 8 xush targets
+        run: |
+          for target in macos-arm64 macos-x64 linux-x64 linux-arm64 linux-riscv64 linux-loongarch64 windows-x64 windows-arm64 xuos-x64 xuos-arm64; do
+            echo "=== check prompt ${target} ==="
+            "$XU" check --target="$target" .
+          done
+          for target in macos-arm64 macos-x64 linux-x64 linux-arm64 linux-riscv64 linux-loongarch64 windows-x64 windows-arm64; do
+            echo "=== check xush ${target} ==="
+            "$XU" check --target="$target" cmd/xush/main.xu
+          done
+
+      - name: Cross-build & package non-runner targets (RISC-V64, LoongArch64, XUOS x64/ARM64)
+        run: |
+          mkdir -p build build/dist
+          "$XU" build --target=linux-riscv64 . -o build/prompt-linux-riscv64
+          "$XU" build --target=linux-riscv64 cmd/xush/main.xu -o build/xush-linux-riscv64
+          "$XU" build --target=linux-loongarch64 . -o build/prompt-linux-loongarch64
+          "$XU" build --target=linux-loongarch64 cmd/xush/main.xu -o build/xush-linux-loongarch64
+          "$XU" build --target=xuos-x64 . -o build/prompt.xex
+          "$XU" build --target=xuos-arm64 . -o build/prompt-arm64.xex
+          python3 scripts/package.py --target linux-riscv64 --bin build/prompt-linux-riscv64 --xush-bin build/xush-linux-riscv64 --archive
+          python3 scripts/package.py --target linux-loongarch64 --bin build/prompt-linux-loongarch64 --xush-bin build/xush-linux-loongarch64 --archive
+          python3 scripts/package.py --target xuos-x64 --bin build/prompt.xex --archive
+          python3 scripts/package.py --target xuos-arm64 --bin build/prompt-arm64.xex --archive
+
+      - name: Upload cross-target CI packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: prompt-ci-cross
+          path: |
+            build/dist/*.tar.gz
+            build/dist/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  build-and-test:
+    name: Build, Test & Package (${{ matrix.target }})
+    needs: check-and-cross
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            os: macos-latest
+            ext: ""
+          - target: macos-x64
+            os: macos-15-intel
+            ext: ""
+          - target: linux-x64
+            os: ubuntu-24.04
+            ext: ""
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            ext: ""
+          - target: windows-x64
+            os: windows-2022
+            ext: ".exe"
+          - target: windows-arm64
+            os: windows-11-arm
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
+
+      - name: Python3 & MinGW toolchain setup [Windows]
+        if: runner.os == 'Windows'
+        run: |
+          if ! command -v python3 >/dev/null 2>&1; then
+            PY_BIN="$(command -v python)"
+            cp "$PY_BIN" "$(dirname "$PY_BIN")/python3.exe"
+          fi
+          for cand in "/c/msys64/mingw64/bin" "/c/ProgramData/mingw64/mingw64/bin"; do
+            if [ -x "$cand/gcc.exe" ]; then
+              echo "$cand" >> "$GITHUB_PATH"
+              break
+            fi
+          done
+
+      - name: Cache Xu SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xu-sdk
+          key: prompt-xu-sdk-${{ matrix.target }}-${{ hashFiles('xu.xun') }}
+
+      - name: Install pinned Xu SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/install_xu_sdk.py --target "${{ matrix.target }}" --dest "${{ runner.temp }}/xu-sdk" --github-env
+
+      - name: Build native prompt & xush binaries
+        run: |
+          mkdir -p build
+          "$XU" build --target="${{ matrix.target }}" . -o "build/prompt${{ matrix.ext }}"
+          "$XU" build --target="${{ matrix.target }}" cmd/xush/main.xu -o "build/xush${{ matrix.ext }}"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            codesign --force --sign - "./build/prompt"
+            codesign --force --sign - "./build/xush"
+          fi
+
+      - name: Run CLI and headless smoke checks
+        run: |
+          "./build/prompt${{ matrix.ext }}" --version
+          "./build/prompt${{ matrix.ext }}" --caps
+          "./build/prompt${{ matrix.ext }}" --smoke
+          "./build/xush${{ matrix.ext }}" --version
+          "./build/xush${{ matrix.ext }}" -c "status"
+          "./build/xush${{ matrix.ext }}" -c "printf 'a\nb\na\n' | grep a | wc -l"
+
+      - name: Run VT500, PTY, xush, ZLE & Workspace regression suites
+        run: |
+          "$XU" run tests/vt_test.xu
+          "$XU" run tests/shell_pty_test.xu
+
+      - name: Stage release package archive
+        run: |
+          if [ "$(uname -s)" = "Darwin" ]; then
+            python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/prompt" --xush-bin "build/xush" --archive --macos-app
+          else
+            python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/prompt${{ matrix.ext }}" --xush-bin "build/xush${{ matrix.ext }}" --archive
+          fi
+
+      - name: Upload native CI package
+        uses: actions/upload-artifact@v4
+        with:
+          name: prompt-ci-${{ matrix.target }}
+          path: |
+            build/dist/*.tar.gz
+            build/dist/*.zip
+            build/dist/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error

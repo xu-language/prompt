@@ -1,6 +1,9 @@
 # 令台 (Prompt)
 
-**令台 / Prompt**（Bundle ID：`org.xulang.prompt`）是从 XUOS 体系独立解耦的纯 Xu 跨平台 GPU/帧缓冲终端模拟器、DEC VT500 状态机内核、多后端原生 PTY 复用器、可嵌入 `TermView` 终端组件及交互式 Shell（`xush`）一体化仓库。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Xu Ecosystem](https://img.shields.io/badge/Xu-生态-E11D48.svg)](https://prompt.xulang.org/zh/)
+
+**令台 / Prompt**（Bundle ID：`org.xulang.prompt`）是从 XUOS 体系独立解耦的纯 Xu 跨平台 GPU/帧缓冲终端模拟器、DEC VT500 状态机内核、多后端原生 PTY 复用器、可嵌入 `TermView` 终端组件及交互式 Shell（`xush`）一体化仓库。官网：[prompt.xulang.org](https://prompt.xulang.org/zh/)。
 
 ## 核心架构
 
@@ -39,6 +42,14 @@ python3 scripts/check_layering.py
 python3 scripts/check_version.py
 ```
 
+## 学术与技术标准致谢
+
+Prompt 与 `xush` 遵循的终端模拟、Unicode、POSIX、ConPTY 与 RFC 标准文献及源码模块映射详见 [REFERENCES.md](REFERENCES.md)。
+
+## 参与贡献与生态
+
+欢迎提交 Issue 与 Pull Request，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。Prompt 是 [Xu 官方生态](https://xulang.org/zh/ecosystem/) 成员。
+
 ## 开源许可
 
-代码采用 MIT 许可证发布；`assets/` 内置字体遵循 SIL OFL 1.1 / Apache 2.0 协议（详见 `assets/FONT_LICENSE.txt`）。
+代码采用 [MIT 许可证](LICENSE) 发布（Copyright (c) 2026 xulang-org）；`assets/` 内置字体遵循 SIL OFL 1.1 / Apache 2.0 协议（详见 [`assets/FONT_LICENSE.txt`](assets/FONT_LICENSE.txt)）。

@@ -2,7 +2,11 @@
 /build/
 /bin/
 /target/
+/dist/
 /site/dist/
+*.app/
+*.tar.gz
+*.zip
 *.xex
 *.exe
 *.xuobj

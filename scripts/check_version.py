@@ -26,6 +26,25 @@ def main() -> int:
     else:
         xu_ver = m_xu.group(1)
 
+    version_file = ROOT / "VERSION"
+    if not version_file.is_file():
+        errors.append("VERSION: missing file")
+    else:
+        fver = version_file.read_text(encoding="utf-8").strip()
+        if ver and fver != ver:
+            errors.append(f"VERSION: {fver!r} != xu.xun {ver!r}")
+
+    for readme_name in ("README.md", "README.zh-CN.md"):
+        rpath = ROOT / readme_name
+        if not rpath.is_file():
+            errors.append(f"{readme_name}: missing file")
+        else:
+            rtext = rpath.read_text(encoding="utf-8")
+            if "REFERENCES.md" not in rtext:
+                errors.append(f"{readme_name}: missing link to REFERENCES.md")
+            if "LICENSE" not in rtext:
+                errors.append(f"{readme_name}: missing reference to LICENSE")
+
     manifest = (ROOT / "manifest.xun").read_text(encoding="utf-8")
     m_man = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
     if not m_man:
