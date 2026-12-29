@@ -1,0 +1,112 @@
+@prompt/pty
+$xuos
+
+#core/arch
+#runtime
+
+const XU_SYS_HANDLE_CLOSE = 0x03000011u64
+const XU_SYS_CHAN_CREATE  = 0x03000030u64
+const XU_SYS_CHAN_RECV    = 0x03000032u64
+
+pub fn native_default_shell() string {
+    << "xush"
+}
+
+pub fn native_pty_spawn(
+    prog &string,
+    args &[]string,
+    cwd &string,
+    env_kv &[]string,
+    cols int,
+    rows int,
+    pw int,
+    ph int,
+    out_fd $&int,
+    out_pid $&int,
+    out_backend $&int
+) bool {
+    _ := prog
+    _ := args
+    _ := cwd
+    _ := env_kv
+    _ := cols
+    _ := rows
+    _ := pw
+    _ := ph
+    *out_fd = -1
+    *out_pid = -1
+    *out_backend = PTY_BACKEND_XUOS_CHAN
+    unsafe {
+        $pair := [2]i32{i32(0), i32(0)}
+        rc := arch.syscall1(XU_SYS_CHAN_CREATE, (($&pair[0]) as *raw i32) as u64)
+        if rc != u64(0) || pair[0] <= i32(0) || pair[1] <= i32(0) {
+            << false
+        }
+        *out_fd = int(pair[0])
+        *out_pid = int(pair[1])
+        << true
+    }
+}
+
+pub fn native_pty_resize(fd int, pid int, cols int, rows int, pw int, ph int) bool {
+    _ := fd
+    _ := pid
+    _ := cols
+    _ := rows
+    _ := pw
+    _ := ph
+    << true
+}
+
+pub fn native_pty_write(fd int, data &string) int {
+    if fd <= 0 || data.len == 0 { << 0 }
+    $sent := 0
+    while sent < data.len {
+        $chunk_len := data.len - sent
+        if chunk_len > 120 { chunk_len = 120 }
+        part := (*data)[sent : sent + chunk_len]
+        if runtime.xuos_chan_send(fd, 1, &part, 0) < 0 { <- }
+        sent += chunk_len
+    }
+    << sent
+}
+
+pub fn native_pty_read(fd int, max_bytes int, out_eof $&bool) string {
+    *out_eof = false
+    if fd <= 0 || max_bytes <= 0 { << "" }
+    $out := ""
+    unsafe {
+        $buf := [128]u8{}
+        $meta := [3]u64{u64(0), u64(0), u64(0)}
+        $loops := 0
+        while loops < 8 && out.len < max_bytes {
+            rc := arch.syscall4(XU_SYS_CHAN_RECV, u64(fd), (($&buf[0]) as *raw u8) as u64, u64(128), (($&meta[0]) as *raw u64) as u64)
+            if rc != u64(0) { <- }
+            if meta[2] > u64(0) { _ := arch.syscall1(XU_SYS_HANDLE_CLOSE, meta[2]) }
+            got := int(meta[1])
+            if got <= 0 || got > 128 { <- }
+            for i in 0:got { out.push_byte(int(buf[i])) }
+            loops += 1
+        }
+    }
+    << out
+}
+
+pub fn native_pty_poll_exit(pid int, out_code $&int) bool {
+    _ := pid
+    *out_code = 0
+    << false
+}
+
+pub fn native_pty_signal(pid int, sig int) bool {
+    _ := pid
+    _ := sig
+    << false
+}
+
+pub fn native_pty_close(fd int, pid int) {
+    unsafe {
+        if fd > 0 { _ := arch.syscall1(XU_SYS_HANDLE_CLOSE, u64(fd)) }
+        if pid > 0 { _ := arch.syscall1(XU_SYS_HANDLE_CLOSE, u64(pid)) }
+    }
+}

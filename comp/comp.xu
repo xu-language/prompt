@@ -5,27 +5,28 @@ psh #prompt/shell
 
 pub struct CompletionResult {
     pub common_suffix string
+    pub replace_start int
+    pub replace_end int
     pub candidates []string
 }
 
-pub fn complete_command_prefix(prefix &string) CompletionResult {
-    if prefix.len == 0 {
-        << CompletionResult{common_suffix: "", candidates: psh.shell_builtin_names()}
+fn push_unique_sorted(dst $&[]string, item string) {
+    for i in 0:dst.len {
+        if dst[i] == item { << }
     }
-    names := psh.shell_builtin_names()
-    $matches := []string{}
-    for i in 0:names.len {
-        if pcore.starts_with(&names[i], *prefix + "") {
-            matches.push(names[i])
-        }
-    }
-    if matches.len == 0 {
-        << CompletionResult{common_suffix: "", candidates: matches}
-    }
+    dst.push(item)
+}
+
+fn compute_common_suffix(prefix_len int, matches &[]string, single_trailing string) string {
+    if matches.len == 0 { << "" }
     if matches.len == 1 {
         m := matches[0]
-        suf := m[prefix.len : m.len] + " "
-        << CompletionResult{common_suffix: suf, candidates: matches}
+        if m.len < prefix_len { << "" }
+        $suf := m[prefix_len : m.len]
+        if !pcore.ends_with(&m, "/") {
+            suf = suf + single_trailing
+        }
+        << suf
     }
     $common := matches[0]
     for i in 1:matches.len {
@@ -37,9 +38,216 @@ pub fn complete_command_prefix(prefix &string) CompletionResult {
         }
         common = common[0:k]
     }
-    $suf := ""
-    if common.len > prefix.len {
-        suf = common[prefix.len : common.len]
+    if common.len > prefix_len {
+        << common[prefix_len : common.len]
     }
-    << CompletionResult{common_suffix: suf, candidates: matches}
+    << ""
+}
+
+fn filter_by_prefix(pool &[]string, prefix &string) []string {
+    $matches := []string{}
+    for i in 0:pool.len {
+        item := pool[i]
+        if pcore.starts_with(&item, *prefix + "") {
+            push_unique_sorted($&matches, item + "")
+        }
+    }
+    psh.sort_strings_inplace($&matches)
+    << matches
+}
+
+pub fn complete_command_prefix(prefix &string) CompletionResult {
+    names := psh.shell_builtin_names()
+    matches := filter_by_prefix(&names, prefix)
+    suf := compute_common_suffix(prefix.len, &matches, " ")
+    << CompletionResult{
+        common_suffix: suf,
+        replace_start: 0,
+        replace_end: prefix.len,
+        candidates: matches
+    }
+}
+
+fn complete_path_token(env &psh.ShellEnv, tok &string, dirs_only bool) CompletionResult {
+    $raw := *tok + ""
+    home := env.get_var(&"HOME")
+    $tilde_pfx := false
+    if pcore.starts_with(&raw, "~/") && home.len > 0 {
+        raw = home + raw[1:raw.len]
+        tilde_pfx = true
+    } else if raw == "~" && home.len > 0 {
+        << CompletionResult{common_suffix: "/", replace_start: 0, replace_end: tok.len, candidates: ["~/"]}
+    }
+
+    $last_sl := -1
+    for i in 0:raw.len {
+        if (raw[i] & 255) == 47 { last_sl = i }
+    }
+    $disp_dir := ""
+    $search_dir := env.cwd + ""
+    $base_pfx := raw + ""
+    if last_sl == 0 {
+        disp_dir = "/"
+        search_dir = "/"
+        base_pfx = raw[1:raw.len]
+    } else if last_sl > 0 {
+        dir_part := raw[0:last_sl]
+        search_dir = psh.normalize_dir_path(&env.cwd, &dir_part)
+        base_pfx = raw[last_sl + 1 : raw.len]
+        if tilde_pfx && pcore.starts_with(&dir_part, home + "") {
+            disp_dir = "~" + dir_part[home.len : dir_part.len] + "/"
+        } else {
+            disp_dir = dir_part + "/"
+        }
+    }
+
+    items := psh.shell_fs_list_dir(&search_dir)
+    want_dot := base_pfx.len > 0 && (base_pfx[0] & 255) == 46
+    $matches := []string{}
+    for i in 0:items.len {
+        it := &items[i]
+        if dirs_only && !it.is_dir { -> }
+        nm := it.name + ""
+        if !want_dot && pcore.starts_with(&nm, ".") { -> }
+        if pcore.starts_with(&nm, base_pfx + "") {
+            trail := pcore.sel_s(it.is_dir, "/", "")
+            push_unique_sorted($&matches, disp_dir + nm + trail)
+        }
+    }
+    psh.sort_strings_inplace($&matches)
+    suf := compute_common_suffix(tok.len, &matches, " ")
+    << CompletionResult{
+        common_suffix: suf,
+        replace_start: 0,
+        replace_end: tok.len,
+        candidates: matches
+    }
+}
+
+fn split_context_words(prefix_line &string, out_tok_start $&int) []string {
+    $words := []string{}
+    $cur := ""
+    $wstart := 0
+    $i := 0
+    while i < prefix_line.len {
+        c := (*prefix_line)[i] & 255
+        if c == 124 || c == 59 || (c == 38 && i + 1 < prefix_line.len && ((*prefix_line)[i + 1] & 255) == 38) {
+            words = []string{}
+            cur = ""
+            if c == 38 { i += 2 } else { i += 1 }
+            wstart = i
+            ->
+        }
+        if c == 32 || c == 9 {
+            if cur.len > 0 {
+                words.push(cur)
+                cur = ""
+            }
+            i += 1
+            wstart = i
+            ->
+        }
+        if cur.len == 0 { wstart = i }
+        cur.push_byte(c)
+        i += 1
+    }
+    *out_tok_start = wstart
+    words.push(cur)
+    << words
+}
+
+pub fn complete_line(env &psh.ShellEnv, line &string, cursor_byte int) CompletionResult {
+    cpos := pcore.clamp_i(cursor_byte, 0, line.len)
+    sub := (*line)[0:cpos]
+    $tok_start := 0
+    words := split_context_words(&sub, $&tok_start)
+    cur_tok := words[words.len - 1]
+
+    // 1) Variable completion ($VAR or ${VAR)
+    if pcore.starts_with(&cur_tok, "$") {
+        $brace := false
+        $vpfx := cur_tok[1:cur_tok.len]
+        if pcore.starts_with(&vpfx, "{") {
+            brace = true
+            vpfx = vpfx[1:vpfx.len]
+        }
+        $cands := []string{}
+        for i in 0:env.var_keys.len {
+            k := env.var_keys[i]
+            if pcore.starts_with(&k, vpfx + "") {
+                wrapped := pcore.sel_s(brace, "\${" + k + "}", "\$" + k)
+                push_unique_sorted($&cands, wrapped)
+            }
+        }
+        psh.sort_strings_inplace($&cands)
+        suf := compute_common_suffix(cur_tok.len, &cands, " ")
+        << CompletionResult{common_suffix: suf, replace_start: tok_start, replace_end: cpos, candidates: cands}
+    }
+
+    // 2) Command position (word 0)
+    if words.len == 1 {
+        if pcore.index_of_byte(&cur_tok, 47, 0) >= 0 || pcore.starts_with(&cur_tok, ".") || pcore.starts_with(&cur_tok, "~") {
+            $mut_pr := complete_path_token(env, &cur_tok, false)
+            mut_pr.replace_start = tok_start
+            mut_pr.replace_end = cpos
+            << mut_pr
+        }
+        $pool := psh.shell_builtin_names()
+        for i in 0:env.alias_keys.len { pool.push(env.alias_keys[i] + "") }
+        for i in 0:env.func_names.len { pool.push(env.func_names[i] + "") }
+        if cur_tok.len >= 1 {
+            path_env := env.get_var(&"PATH")
+            ext_cmds := psh.shell_list_path_commands(&path_env, &cur_tok, 48)
+            for i in 0:ext_cmds.len { pool.push(ext_cmds[i]) }
+        }
+        matches := filter_by_prefix(&pool, &cur_tok)
+        suf := compute_common_suffix(cur_tok.len, &matches, " ")
+        << CompletionResult{common_suffix: suf, replace_start: tok_start, replace_end: cpos, candidates: matches}
+    }
+
+    cmd0 := words[0]
+    // 3) Smart subcommand completion for `ui`
+    if cmd0 == "ui" {
+        if words.len == 2 {
+            subs := ["accent", "bg", "chrome", "cursor", "dim", "fg", "font", "gap", "gutter", "help", "lineheight", "pad", "profile", "reset", "statusbar", "tabbar", "theme"]
+            m := filter_by_prefix(&subs, &cur_tok)
+            << CompletionResult{common_suffix: compute_common_suffix(cur_tok.len, &m, " "), replace_start: tok_start, replace_end: cpos, candidates: m}
+        }
+        if words.len == 3 {
+            sub := words[1]
+            $vals := []string{}
+            if sub == "theme" { vals = pcore.builtin_theme_names() }
+            else if sub == "profile" { vals = ["coding", "default", "ops", "presentation"] }
+            else if sub == "chrome" { vals = ["compact", "full", "zen"] }
+            else if sub == "tabbar" { vals = ["auto", "bottom", "hidden", "top"] }
+            else if sub == "cursor" { vals = ["bar", "block", "underline"] }
+            else if sub == "gutter" || sub == "statusbar" { vals = ["off", "on"] }
+            else if sub == "bg" || sub == "fg" || sub == "accent" { vals = ["reset"] }
+            if vals.len > 0 {
+                m := filter_by_prefix(&vals, &cur_tok)
+                << CompletionResult{common_suffix: compute_common_suffix(cur_tok.len, &m, " "), replace_start: tok_start, replace_end: cpos, candidates: m}
+            }
+        }
+    }
+
+    // 4) Smart subcommand completion for `git`
+    if cmd0 == "git" && words.len == 2 {
+        gsubs := ["add", "branch", "checkout", "clone", "commit", "diff", "fetch", "init", "log", "merge", "pull", "push", "rebase", "remote", "reset", "restore", "show", "stash", "status", "switch", "tag"]
+        m := filter_by_prefix(&gsubs, &cur_tok)
+        << CompletionResult{common_suffix: compute_common_suffix(cur_tok.len, &m, " "), replace_start: tok_start, replace_end: cpos, candidates: m}
+    }
+
+    // 5) `unset` / `export` variable name completion
+    if (cmd0 == "unset" || cmd0 == "export") && pcore.index_of_byte(&cur_tok, 61, 0) < 0 {
+        m := filter_by_prefix(&env.var_keys, &cur_tok)
+        trail := pcore.sel_s(cmd0 == "export", "=", " ")
+        << CompletionResult{common_suffix: compute_common_suffix(cur_tok.len, &m, trail), replace_start: tok_start, replace_end: cpos, candidates: m}
+    }
+
+    // 6) Directory-only vs General Path completion
+    dirs_only := cmd0 == "cd" || cmd0 == "pushd" || cmd0 == "mkdir"
+    $pr := complete_path_token(env, &cur_tok, dirs_only)
+    pr.replace_start = tok_start
+    pr.replace_end = cpos
+    << pr
 }

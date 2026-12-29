@@ -3,8 +3,8 @@
 pcore #prompt/core
 pi18n #prompt/i18n
 plat #prompt/platform
+pvt #prompt/vt
 peng #prompt/engine
-prend #prompt/render
 
 pub struct SplitNode {
     pub is_leaf bool
@@ -23,11 +23,25 @@ struct LeafRect {
     h int
 }
 
+pub struct DividerHit {
+    pub node_idx int
+    pub vertical bool
+    pub x int
+    pub y int
+    pub w int
+    pub h int
+    pub parent_x int
+    pub parent_y int
+    pub parent_w int
+    pub parent_h int
+}
+
 pub struct TabWorkspace {
     pub title string
     pub nodes []SplitNode
     pub root_idx int
     pub active_pane_id int
+    pub zoomed_pane_id int
 }
 
 pub struct PromptApp {
@@ -40,12 +54,31 @@ pub struct PromptApp {
     pub next_pane_id int
     pub tabs []TabWorkspace
     pub active_tab int
+    pub dividers []DividerHit
+    pub drag_divider_idx int
+    pub drag_divider_node int
+    pub drag_divider_vert bool
+    pub drag_parent_pos int
+    pub drag_parent_span int
+    pub broadcast_input bool
     pub search_open bool
     pub search_query string
     pub search_hits []int
     pub search_hit_idx int
     pub prefs_open bool
     pub prefs_saved_flash bool
+    pub palette_open bool
+    pub palette_query string
+    pub palette_sel int
+    pub toast_title string
+    pub toast_body string
+    pub toast_ticks int
+    pub cursor_phase_on bool
+    pub blink_tick int
+    pub last_click_x int
+    pub last_click_y int
+    pub click_age_ticks int
+    pub click_streak int
     pub needs_full_redraw bool
     pub request_exit bool
 }
@@ -56,20 +89,8 @@ pub fn app_new(w int, h int, cfg pcore.PromptConfig, initial_cwd string) PromptA
     theme := pcore.resolve_effective_theme(&cfg)
     loc := pi18n.parse_locale_tag(&cfg.locale_tag)
     p0 := peng.termview_new(1, 100, 28, &cfg, initial_cwd)
-    n0 := SplitNode{
-        is_leaf: true,
-        pane_id: 1,
-        vertical: true,
-        ratio_permille: 500,
-        left_idx: -1,
-        right_idx: -1
-    }
-    t0 := TabWorkspace{
-        title: "xush",
-        nodes: [n0],
-        root_idx: 0,
-        active_pane_id: 1
-    }
+    n0 := SplitNode{is_leaf: true, pane_id: 1, vertical: true, ratio_permille: 500, left_idx: -1, right_idx: -1}
+    t0 := TabWorkspace{title: "xush", nodes: [n0], root_idx: 0, active_pane_id: 1, zoomed_pane_id: 0}
     << PromptApp{
         cfg: cfg,
         theme: theme,
@@ -80,15 +101,41 @@ pub fn app_new(w int, h int, cfg pcore.PromptConfig, initial_cwd string) PromptA
         next_pane_id: 2,
         tabs: [t0],
         active_tab: 0,
+        dividers: []DividerHit{},
+        drag_divider_idx: -1,
+        drag_divider_node: -1,
+        drag_divider_vert: true,
+        drag_parent_pos: 0,
+        drag_parent_span: 100,
+        broadcast_input: false,
         search_open: false,
         search_query: "",
         search_hits: []int{},
         search_hit_idx: 0,
         prefs_open: false,
         prefs_saved_flash: false,
+        palette_open: false,
+        palette_query: "",
+        palette_sel: 0,
+        toast_title: "",
+        toast_body: "",
+        toast_ticks: 0,
+        cursor_phase_on: true,
+        blink_tick: 0,
+        last_click_x: -100,
+        last_click_y: -100,
+        click_age_ticks: 999,
+        click_streak: 0,
         needs_full_redraw: true,
         request_exit: false
     }
+}
+
+pub fn (a $&PromptApp) show_toast(title string, body string) {
+    a.toast_title = title
+    a.toast_body = body
+    a.toast_ticks = 180
+    a.needs_full_redraw = true
 }
 
 pub fn (a &PromptApp) find_pane_index(pane_id int) int {
@@ -123,6 +170,20 @@ pub fn (a $&PromptApp) propagate_config_to_panes() {
     a.needs_full_redraw = true
 }
 
+pub fn (a $&PromptApp) reset_custom_ui_overrides() {
+    a.cfg.custom_bg = -1
+    a.cfg.custom_fg = -1
+    a.cfg.custom_cursor = -1
+    a.cfg.custom_selection = -1
+    a.cfg.custom_accent = -1
+    for i in 0:a.panes.len {
+        a.panes[i].term.osc.dynamic_fg = -1
+        a.panes[i].term.osc.dynamic_bg = -1
+        a.panes[i].term.osc.dynamic_cursor = -1
+    }
+    a.propagate_config_to_panes()
+}
+
 pub fn (a $&PromptApp) set_theme_by_name(name string) {
     a.cfg.theme_name = pcore.to_lower_ascii(&name)
     a.theme = pcore.resolve_effective_theme(&a.cfg)
@@ -146,11 +207,8 @@ pub fn (a $&PromptApp) apply_profile(name string) bool {
 }
 
 pub fn (a $&PromptApp) adjust_font_size(delta int) {
-    if delta == 0 {
-        a.cfg.font_size = 14
-    } else {
-        a.cfg.font_size = pcore.clamp_i(a.cfg.font_size + delta, 10, 36)
-    }
+    if delta == 0 { a.cfg.font_size = 14 }
+    else { a.cfg.font_size = pcore.clamp_i(a.cfg.font_size + delta, 10, 36) }
     a.needs_full_redraw = true
 }
 
@@ -164,20 +222,118 @@ pub fn (a $&PromptApp) set_cursor_shape(shape int) {
     a.needs_full_redraw = true
 }
 
-// Synchronize any OSC 1337;SetProfile=<name> or SetProfile=theme:<name> requests from shell/CLI tools.
-pub fn (a $&PromptApp) sync_osc_ui_requests() {
-    for i in 0:a.panes.len {
-        req := a.panes[i].term.osc.requested_profile + ""
-        if req.len > 0 {
-            a.panes[i].term.osc.requested_profile = ""
-            if pcore.starts_with(&req, "theme:") && req.len > 6 {
-                tname := (&req)[6:req.len]
-                a.set_theme_by_name(tname)
-            } else if !a.apply_profile(req + "") {
-                a.set_theme_by_name(req)
-            }
+fn (a $&PromptApp) apply_osc_kv(kv &string) {
+    eq := pcore.index_of_byte(kv, 61, 0)
+    if eq <= 0 { << }
+    k_raw := (*kv)[0:eq]
+    v := (*kv)[eq + 1 : kv.len]
+    k := pcore.to_lower_ascii(&k_raw)
+    vlow := pcore.to_lower_ascii(&v)
+    if k == "reset" {
+        a.reset_custom_ui_overrides()
+        <<
+    }
+    if k == "chrome" { a.cfg.chrome_style = pcore.parse_chrome_style(&vlow) }
+    else if k == "tabbar" { a.cfg.tab_bar_mode = pcore.parse_tab_bar_mode(&vlow) }
+    else if k == "font" { a.cfg.font_size = pcore.clamp_i(pcore.parse_int_def(&v, a.cfg.font_size), 10, 36) }
+    else if k == "lineheight" { a.cfg.line_height_pct = pcore.clamp_i(pcore.parse_int_def(&v, a.cfg.line_height_pct), 90, 180) }
+    else if k == "pad" {
+        p := pcore.clamp_i(pcore.parse_int_def(&v, a.cfg.window_padding_x), 0, 48)
+        a.cfg.window_padding_x = p
+        a.cfg.window_padding_y = pcore.max_i(2, p - 2)
+    } else if k == "gap" {
+        a.cfg.pane_gap = pcore.clamp_i(pcore.parse_int_def(&v, a.cfg.pane_gap), 0, 12)
+    } else if k == "dim" {
+        a.cfg.pane_dim_inactive_pct = pcore.clamp_i(pcore.parse_int_def(&v, a.cfg.pane_dim_inactive_pct), 0, 60)
+    } else if k == "cursor" {
+        a.set_cursor_shape(pcore.parse_cursor_shape(&vlow))
+    } else if k == "gutter" {
+        a.cfg.show_semantic_gutter = vlow == "on" || vlow == "true" || vlow == "1"
+    } else if k == "statusbar" {
+        a.cfg.show_statusbar = vlow == "on" || vlow == "true" || vlow == "1"
+    } else if k == "accent" {
+        if vlow == "reset" {
+            a.cfg.custom_accent = -1
+        } else {
+            $rgb := -1
+            if pcore.parse_hex_rgb(&v, $&rgb) { a.cfg.custom_accent = rgb }
         }
     }
+    a.propagate_config_to_panes()
+}
+
+fn (a $&PromptApp) apply_single_osc_profile_req(req &string) {
+    if req.len == 0 { << }
+    if pcore.starts_with(req, "kv:") && req.len > 3 {
+        kv := (*req)[3:req.len]
+        a.apply_osc_kv(&kv)
+    } else if pcore.starts_with(req, "theme:") && req.len > 6 {
+        a.set_theme_by_name((*req)[6:req.len])
+    } else if !a.apply_profile(*req + "") {
+        a.set_theme_by_name(*req + "")
+    }
+}
+
+pub fn (a $&PromptApp) sync_osc_ui_requests() {
+    for i in 0:a.panes.len {
+        batch := a.panes[i].term.osc.requested_profile + ""
+        if batch.len > 0 {
+            a.panes[i].term.osc.requested_profile = ""
+            $pos := 0
+            while pos < batch.len {
+                $nl := pcore.index_of_byte(&batch, 10, pos)
+                if nl < 0 { nl = batch.len }
+                item := batch[pos:nl]
+                a.apply_single_osc_profile_req(&item)
+                pos = nl + 1
+            }
+        }
+        nlen := a.panes[i].term.osc.notifications.len
+        if nlen > 0 {
+            nt := a.panes[i].term.osc.notifications[nlen - 1].title + ""
+            nb := a.panes[i].term.osc.notifications[nlen - 1].body + ""
+            a.panes[i].term.osc.notifications = []pvt.OscNotification{}
+            a.show_toast(nt, nb)
+        }
+    }
+}
+
+pub fn (a $&PromptApp) tick() bool {
+    $dirty := false
+    if a.click_age_ticks < 1000 { a.click_age_ticks += 1 }
+    if a.toast_ticks > 0 {
+        a.toast_ticks -= 1
+        if a.toast_ticks == 0 {
+            a.needs_full_redraw = true
+            dirty = true
+        }
+    }
+    if a.cfg.cursor_blink {
+        a.blink_tick += 1
+        if a.blink_tick >= 42 {
+            a.blink_tick = 0
+            a.cursor_phase_on = !a.cursor_phase_on
+            pi := a.active_pane_index()
+            if pi >= 0 {
+                cr := a.panes[pi].term.grid.cur_row
+                rm := a.panes[pi].term.grid.screen_row_mut(cr)
+                rm.dirty = true
+                dirty = true
+            }
+        }
+    } else if !a.cursor_phase_on {
+        a.cursor_phase_on = true
+        dirty = true
+    }
+
+    for i in 0:a.panes.len {
+        a.panes[i].term.osc.clock_ms += i64(12)
+        if a.panes[i].pump_io() {
+            dirty = true
+        }
+    }
+    a.sync_osc_ui_requests()
+    << dirty
 }
 
 pub fn (a $&PromptApp) new_tab() {
@@ -192,7 +348,8 @@ pub fn (a $&PromptApp) new_tab() {
         title: "xush #" + str(a.tabs.len + 1),
         nodes: [node],
         root_idx: 0,
-        active_pane_id: pid
+        active_pane_id: pid,
+        zoomed_pane_id: 0
     })
     a.active_tab = a.tabs.len - 1
     a.sync_focus_flags()
@@ -210,6 +367,14 @@ fn find_leaf_node_idx(nodes &[]SplitNode, cur int, target_pid int) int {
     << find_leaf_node_idx(nodes, nodes[cur].right_idx, target_pid)
 }
 
+fn find_parent_of_node(nodes &[]SplitNode, cur int, child_idx int) int {
+    if cur < 0 || cur >= nodes.len || nodes[cur].is_leaf { << -1 }
+    if nodes[cur].left_idx == child_idx || nodes[cur].right_idx == child_idx { << cur }
+    l := find_parent_of_node(nodes, nodes[cur].left_idx, child_idx)
+    if l >= 0 { << l }
+    << find_parent_of_node(nodes, nodes[cur].right_idx, child_idx)
+}
+
 fn collect_tab_pane_ids(nodes &[]SplitNode, cur int, out $&[]int) {
     if cur < 0 || cur >= nodes.len { << }
     if nodes[cur].is_leaf {
@@ -220,9 +385,43 @@ fn collect_tab_pane_ids(nodes &[]SplitNode, cur int, out $&[]int) {
     collect_tab_pane_ids(nodes, nodes[cur].right_idx, out)
 }
 
+pub fn (a &PromptApp) all_tab_pane_ids(ti int) []int {
+    $ids := []int{}
+    if ti < 0 || ti >= a.tabs.len { << ids }
+    root_i := a.tabs[ti].root_idx
+    collect_tab_pane_ids(&a.tabs[ti].nodes, root_i, $&ids)
+    << ids
+}
+
+pub fn (a &PromptApp) visible_tab_pane_ids(ti int) []int {
+    if ti < 0 || ti >= a.tabs.len { << []int{} }
+    zpid := a.tabs[ti].zoomed_pane_id
+    if zpid > 0 && a.find_pane_index(zpid) >= 0 {
+        << [zpid]
+    }
+    << a.all_tab_pane_ids(ti)
+}
+
+pub fn (a $&PromptApp) toggle_pane_zoom() {
+    if a.tabs.len == 0 { << }
+    ti := a.active_tab
+    all := a.all_tab_pane_ids(ti)
+    if all.len <= 1 {
+        a.tabs[ti].zoomed_pane_id = 0
+        <<
+    }
+    if a.tabs[ti].zoomed_pane_id == a.tabs[ti].active_pane_id {
+        a.tabs[ti].zoomed_pane_id = 0
+    } else {
+        a.tabs[ti].zoomed_pane_id = a.tabs[ti].active_pane_id
+    }
+    a.needs_full_redraw = true
+}
+
 pub fn (a $&PromptApp) split_active_pane(vertical bool) bool {
     if a.tabs.len == 0 || a.panes.len >= 16 { << false }
     ti := a.active_tab
+    a.tabs[ti].zoomed_pane_id = 0
     root_i := a.tabs[ti].root_idx
     act_pid := a.tabs[ti].active_pane_id
     leaf_idx := find_leaf_node_idx(&a.tabs[ti].nodes, root_i, act_pid)
@@ -255,12 +454,65 @@ pub fn (a $&PromptApp) split_active_pane(vertical bool) bool {
     << true
 }
 
+pub fn (a $&PromptApp) close_active_pane_or_tab() bool {
+    if a.tabs.len == 0 { << false }
+    ti := a.active_tab
+    act_pid := a.tabs[ti].active_pane_id
+    pi := a.find_pane_index(act_pid)
+    if pi >= 0 {
+        a.panes[pi].close_session()
+    }
+    ids := a.all_tab_pane_ids(ti)
+    if ids.len <= 1 {
+        if a.tabs.len <= 1 {
+            a.request_exit = true
+            << true
+        }
+        $new_tabs := []TabWorkspace{}
+        for i in 0:a.tabs.len {
+            if i != ti {
+                $ncopy := []SplitNode{}
+                for ni in 0:a.tabs[i].nodes.len { ncopy.push(a.tabs[i].nodes[ni]) }
+                new_tabs.push(TabWorkspace{
+                    title: a.tabs[i].title + "",
+                    nodes: ncopy,
+                    root_idx: a.tabs[i].root_idx,
+                    active_pane_id: a.tabs[i].active_pane_id,
+                    zoomed_pane_id: a.tabs[i].zoomed_pane_id
+                })
+            }
+        }
+        a.tabs = new_tabs
+        a.active_tab = pcore.clamp_i(a.active_tab, 0, a.tabs.len - 1)
+        a.sync_focus_flags()
+        a.needs_full_redraw = true
+        << true
+    }
+
+    root_i := a.tabs[ti].root_idx
+    leaf_idx := find_leaf_node_idx(&a.tabs[ti].nodes, root_i, act_pid)
+    parent_idx := find_parent_of_node(&a.tabs[ti].nodes, root_i, leaf_idx)
+    if parent_idx >= 0 {
+        sib_idx := pcore.sel_i(a.tabs[ti].nodes[parent_idx].left_idx == leaf_idx,
+                               a.tabs[ti].nodes[parent_idx].right_idx,
+                               a.tabs[ti].nodes[parent_idx].left_idx)
+        sib_node := a.tabs[ti].nodes[sib_idx]
+        a.tabs[ti].nodes[parent_idx] = sib_node
+    }
+    a.tabs[ti].zoomed_pane_id = 0
+    rem_ids := a.all_tab_pane_ids(ti)
+    if rem_ids.len > 0 {
+        a.tabs[ti].active_pane_id = rem_ids[0]
+    }
+    a.sync_focus_flags()
+    a.needs_full_redraw = true
+    << true
+}
+
 pub fn (a $&PromptApp) cycle_pane_focus() {
     if a.tabs.len == 0 { << }
     ti := a.active_tab
-    root_i := a.tabs[ti].root_idx
-    $ids := []int{}
-    collect_tab_pane_ids(&a.tabs[ti].nodes, root_i, $&ids)
+    ids := a.all_tab_pane_ids(ti)
     if ids.len <= 1 { << }
     cur := a.tabs[ti].active_pane_id
     $next := ids[0]
@@ -270,8 +522,75 @@ pub fn (a $&PromptApp) cycle_pane_focus() {
         }
     }
     a.tabs[ti].active_pane_id = next
+    if a.tabs[ti].zoomed_pane_id > 0 {
+        a.tabs[ti].zoomed_pane_id = next
+    }
     a.sync_focus_flags()
     a.needs_full_redraw = true
+}
+
+pub fn (a $&PromptApp) copy_last_command_output() bool {
+    pi := a.active_pane_index()
+    if pi < 0 { << false }
+    txt := a.panes[pi].term.extract_last_command_output()
+    if txt.len == 0 {
+        a.show_toast("OSC 133", "No completed command output found")
+        << false
+    }
+    _ := plat.host_clipboard_set(&txt)
+    a.show_toast("OSC 133 Output Copied", str(txt.len) + " bytes copied to clipboard")
+    << true
+}
+
+pub fn (a $&PromptApp) dispatch_key_to_panes(key int, mods int) bool {
+    if a.tabs.len == 0 { << false }
+    $changed := false
+    if a.broadcast_input {
+        ids := a.all_tab_pane_ids(a.active_tab)
+        for i in 0:ids.len {
+            pi := a.find_pane_index(ids[i])
+            if pi >= 0 && a.panes[pi].send_key(key, mods) { changed = true }
+        }
+    } else {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].send_key(key, mods) { changed = true }
+    }
+    a.sync_osc_ui_requests()
+    << changed
+}
+
+pub fn (a $&PromptApp) dispatch_text_to_panes(txt &string) bool {
+    if a.tabs.len == 0 { << false }
+    $changed := false
+    if a.broadcast_input {
+        ids := a.all_tab_pane_ids(a.active_tab)
+        for i in 0:ids.len {
+            pi := a.find_pane_index(ids[i])
+            if pi >= 0 && a.panes[pi].send_text(txt) { changed = true }
+        }
+    } else {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].send_text(txt) { changed = true }
+    }
+    a.sync_osc_ui_requests()
+    << changed
+}
+
+pub fn (a $&PromptApp) dispatch_paste(raw &string) bool {
+    if a.tabs.len == 0 { << false }
+    $changed := false
+    if a.broadcast_input {
+        ids := a.all_tab_pane_ids(a.active_tab)
+        for i in 0:ids.len {
+            pi := a.find_pane_index(ids[i])
+            if pi >= 0 && a.panes[pi].paste_text(raw) { changed = true }
+        }
+    } else {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].paste_text(raw) { changed = true }
+    }
+    a.sync_osc_ui_requests()
+    << changed
 }
 
 pub fn (a &PromptApp) active_cwd() string {
@@ -282,19 +601,19 @@ pub fn (a &PromptApp) active_cwd() string {
     << "/tmp"
 }
 
-fn (a &PromptApp) is_tabbar_visible() bool {
+pub fn (a &PromptApp) is_tabbar_visible() bool {
     if a.cfg.chrome_style != pcore.CHROME_FULL { << false }
     if a.cfg.tab_bar_mode == pcore.TABBAR_HIDDEN { << false }
     if a.cfg.tab_bar_mode == pcore.TABBAR_AUTO { << a.tabs.len > 1 }
     << true
 }
 
-fn (a &PromptApp) is_statusbar_visible() bool {
+pub fn (a &PromptApp) is_statusbar_visible() bool {
     if a.cfg.chrome_style == pcore.CHROME_ZEN { << false }
     << a.cfg.show_statusbar
 }
 
-fn (a &PromptApp) chrome_top_height() int {
+pub fn (a &PromptApp) chrome_top_height() int {
     if a.cfg.chrome_style == pcore.CHROME_ZEN { << 0 }
     if a.cfg.chrome_style == pcore.CHROME_COMPACT { << pcore.TITLEBAR_H }
     $top := pcore.TITLEBAR_H
@@ -304,7 +623,7 @@ fn (a &PromptApp) chrome_top_height() int {
     << top
 }
 
-fn (a &PromptApp) chrome_bottom_height() int {
+pub fn (a &PromptApp) chrome_bottom_height() int {
     $bot := 0
     if a.is_tabbar_visible() && a.cfg.tab_bar_mode == pcore.TABBAR_BOTTOM {
         bot += pcore.TABBAR_H
@@ -315,51 +634,7 @@ fn (a &PromptApp) chrome_bottom_height() int {
     << bot
 }
 
-fn collect_split_rects(nodes &[]SplitNode, idx int, x int, y int, w int, h int, gap int, out $&[]LeafRect) {
-    if idx < 0 || idx >= nodes.len { << }
-    nd := nodes[idx]
-    if nd.is_leaf {
-        out.push(LeafRect{pane_id: nd.pane_id, x: x, y: y, w: w, h: h})
-        <<
-    }
-    if nd.vertical {
-        w1 := pcore.max_i(80, ((w - gap) * nd.ratio_permille) / 1000)
-        w2 := pcore.max_i(80, w - gap - w1)
-        collect_split_rects(nodes, nd.left_idx, x, y, w1, h, gap, out)
-        collect_split_rects(nodes, nd.right_idx, x + w1 + gap, y, w2, h, gap, out)
-    } else {
-        h1 := pcore.max_i(60, ((h - gap) * nd.ratio_permille) / 1000)
-        h2 := pcore.max_i(60, h - gap - h1)
-        collect_split_rects(nodes, nd.left_idx, x, y, w, h1, gap, out)
-        collect_split_rects(nodes, nd.right_idx, x, y + h1 + gap, w, h2, gap, out)
-    }
-}
-
-pub fn (a $&PromptApp) layout(w int, h int, fonts &prend.FontContext) {
-    a.width = pcore.clamp_i(w, 480, 8192)
-    a.height = pcore.clamp_i(h, 320, 8192)
-    if a.tabs.len == 0 { << }
-    top_y := a.chrome_top_height()
-    bot_h := a.chrome_bottom_height()
-    body_h := pcore.max_i(80, a.height - top_y - bot_h)
-    ti := a.active_tab
-    root_i := a.tabs[ti].root_idx
-    gap := pcore.clamp_i(a.cfg.pane_gap, 0, 12)
-    $rects := []LeafRect{}
-    collect_split_rects(&a.tabs[ti].nodes, root_i, 0, top_y, a.width, body_h, gap, $&rects)
-    style := prend.pane_style_from_config(&a.cfg, rects.len > 1)
-    cw := fonts.cell_w
-    ch := fonts.cell_h
-    for i in 0:rects.len {
-        rc := rects[i]
-        pi := a.find_pane_index(rc.pane_id)
-        if pi >= 0 {
-            a.panes[pi].set_bounds(rc.x, rc.y, rc.w, rc.h, cw, ch, &style)
-        }
-    }
-}
-
-fn (a $&PromptApp) update_search_hits() {
+pub fn (a $&PromptApp) update_search_hits() {
     pi := a.active_pane_index()
     if pi < 0 { << }
     if a.search_query.len == 0 {
@@ -378,7 +653,7 @@ fn (a $&PromptApp) update_search_hits() {
     }
 }
 
-fn (a $&PromptApp) jump_to_search_hit() {
+pub fn (a $&PromptApp) jump_to_search_hit() {
     pi := a.active_pane_index()
     if pi < 0 || a.search_hits.len == 0 { << }
     idx := pcore.clamp_i(a.search_hit_idx, 0, a.search_hits.len - 1)
@@ -393,390 +668,4 @@ fn (a $&PromptApp) jump_to_search_hit() {
     }
     a.panes[pi].term.grid.mark_all_dirty()
     a.needs_full_redraw = true
-}
-
-pub fn (a $&PromptApp) handle_key_down(key int, mods int) bool {
-    has_cmd := (mods & pcore.MOD_CMD) != 0 || (xu_target_os() != plat.PLAT_MACOS && (mods & pcore.MOD_CTRL) != 0 && (mods & pcore.MOD_SHIFT) != 0)
-    has_shift := (mods & pcore.MOD_SHIFT) != 0
-    klow := pcore.sel_i(key >= 65 && key <= 90, key + 32, key)
-
-    if ((mods & pcore.MOD_CMD) != 0 || has_cmd) && klow == a.cfg.keys.prefs_key {
-        a.prefs_open = !a.prefs_open
-        a.prefs_saved_flash = false
-        a.needs_full_redraw = true
-        << true
-    }
-    if a.prefs_open && key == 27 {
-        a.prefs_open = false
-        a.needs_full_redraw = true
-        << true
-    }
-
-    if ((mods & pcore.MOD_CMD) != 0 || has_cmd) && (klow == a.cfg.keys.search_key || klow == 114) {
-        a.search_open = !a.search_open
-        if !a.search_open {
-            pi := a.active_pane_index()
-            if pi >= 0 { a.panes[pi].search_hit_abs = -1 }
-        }
-        a.needs_full_redraw = true
-        << true
-    }
-
-    if a.search_open {
-        if key == 27 {
-            a.search_open = false
-            pi := a.active_pane_index()
-            if pi >= 0 { a.panes[pi].search_hit_abs = -1 }
-            a.needs_full_redraw = true
-            << true
-        }
-        if key == 13 {
-            if a.search_hits.len > 0 {
-                if has_shift {
-                    a.search_hit_idx = (a.search_hit_idx + 1) % a.search_hits.len
-                } else {
-                    a.search_hit_idx = (a.search_hit_idx + a.search_hits.len - 1) % a.search_hits.len
-                }
-                a.jump_to_search_hit()
-            }
-            << true
-        }
-        if key == 8 || key == 127 {
-            if a.search_query.len > 0 {
-                a.search_query = (&a.search_query)[0 : a.search_query.len - 1]
-                a.update_search_hits()
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        << true
-    }
-
-    if (mods & pcore.MOD_CMD) != 0 {
-        if klow == 113 {
-            a.request_exit = true
-            << true
-        }
-        if key == 61 || key == 43 {
-            a.adjust_font_size(1)
-            << true
-        }
-        if key == 45 {
-            a.adjust_font_size(-1)
-            << true
-        }
-        if key == 48 {
-            a.adjust_font_size(0)
-            << true
-        }
-        if has_shift && klow == a.cfg.keys.zen_key {
-            a.cfg.chrome_style = pcore.sel_i(a.cfg.chrome_style == pcore.CHROME_ZEN, pcore.CHROME_FULL, pcore.CHROME_ZEN)
-            a.needs_full_redraw = true
-            << true
-        }
-        if klow == a.cfg.keys.new_tab_key {
-            if has_shift { a.toggle_theme() }
-            else { a.new_tab() }
-            << true
-        }
-        if klow == a.cfg.keys.split_pane_key {
-            _ := a.split_active_pane(!has_shift)
-            << true
-        }
-        if key == 93 || key == 91 {
-            a.cycle_pane_focus()
-            << true
-        }
-        if key == pcore.KEY_UP {
-            pi := a.active_pane_index()
-            if pi >= 0 && a.panes[pi].term.jump_prev_mark() {
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if key == pcore.KEY_DOWN {
-            pi := a.active_pane_index()
-            if pi >= 0 && a.panes[pi].term.jump_next_mark() {
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if klow == a.cfg.keys.clear_key {
-            pi := a.active_pane_index()
-            if pi >= 0 {
-                a.panes[pi].term.grid.erase_in_display(2)
-                a.panes[pi].term.grid.erase_in_display(3)
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-        if klow == 118 {
-            clip := plat.host_clipboard_get()
-            pi := a.active_pane_index()
-            if pi >= 0 && clip.len > 0 {
-                _ := a.panes[pi].paste_text(&clip)
-            }
-            << true
-        }
-        if key >= 49 && key <= 57 {
-            t_idx := key - 49
-            if t_idx < a.tabs.len {
-                a.active_tab = t_idx
-                a.sync_focus_flags()
-                a.needs_full_redraw = true
-            }
-            << true
-        }
-    }
-
-    pi := a.active_pane_index()
-    if pi < 0 { << false }
-    changed := a.panes[pi].send_key(key, mods)
-    a.sync_osc_ui_requests()
-    << changed
-}
-
-pub fn (a $&PromptApp) handle_text_input(txt &string) bool {
-    if a.search_open {
-        a.search_query = a.search_query + *txt
-        a.update_search_hits()
-        a.needs_full_redraw = true
-        << true
-    }
-    pi := a.active_pane_index()
-    if pi < 0 { << false }
-    changed := a.panes[pi].send_text(txt)
-    a.sync_osc_ui_requests()
-    << changed
-}
-
-pub fn (a $&PromptApp) handle_pointer_down(px int, py int) bool {
-    if a.prefs_open {
-        << handle_prefs_click(a, px, py)
-    }
-
-    if a.cfg.chrome_style != pcore.CHROME_ZEN && py >= 6 && py < pcore.TITLEBAR_H - 4 {
-        if px >= a.width - 194 && px < a.width - 160 {
-            _ := a.split_active_pane(true)
-            << true
-        }
-        if px >= a.width - 156 && px < a.width - 122 {
-            _ := a.split_active_pane(false)
-            << true
-        }
-        if px >= a.width - 118 && px < a.width - 84 {
-            a.search_open = !a.search_open
-            a.needs_full_redraw = true
-            << true
-        }
-        if px >= a.width - 80 && px < a.width - 46 {
-            a.toggle_theme()
-            << true
-        }
-        if px >= a.width - 42 && px < a.width - 8 {
-            a.prefs_open = !a.prefs_open
-            a.prefs_saved_flash = false
-            a.needs_full_redraw = true
-            << true
-        }
-        if a.cfg.chrome_style == pcore.CHROME_COMPACT && px >= 84 && px < a.width - 204 {
-            tab_w := 124
-            idx := (px - 84) / tab_w
-            if idx >= 0 && idx < a.tabs.len {
-                a.active_tab = idx
-                a.sync_focus_flags()
-                a.needs_full_redraw = true
-                << true
-            }
-            plus_x := 84 + a.tabs.len * tab_w
-            if px >= plus_x && px <= plus_x + 28 {
-                a.new_tab()
-                << true
-            }
-        }
-    }
-
-    if a.is_tabbar_visible() {
-        tb_y := pcore.sel_i(a.cfg.tab_bar_mode == pcore.TABBAR_BOTTOM,
-                            a.height - pcore.sel_i(a.is_statusbar_visible(), pcore.STATUSBAR_H, 0) - pcore.TABBAR_H,
-                            pcore.TITLEBAR_H)
-        if py >= tb_y && py < tb_y + pcore.TABBAR_H {
-            tab_w := 148
-            idx := (px - 8) / tab_w
-            if idx >= 0 && idx < a.tabs.len {
-                a.active_tab = idx
-                a.sync_focus_flags()
-                a.needs_full_redraw = true
-                << true
-            }
-            plus_x := 8 + a.tabs.len * tab_w
-            if px >= plus_x && px <= plus_x + 32 {
-                a.new_tab()
-                << true
-            }
-        }
-    }
-
-    if a.tabs.len > 0 {
-        ti := a.active_tab
-        root_i := a.tabs[ti].root_idx
-        $ids := []int{}
-        collect_tab_pane_ids(&a.tabs[ti].nodes, root_i, $&ids)
-        for i in 0:ids.len {
-            pi := a.find_pane_index(ids[i])
-            if pi >= 0 {
-                px0 := a.panes[pi].x
-                py0 := a.panes[pi].y
-                pw0 := a.panes[pi].w
-                ph0 := a.panes[pi].h
-                pid := a.panes[pi].id
-                if px >= px0 && px < px0 + pw0 && py >= py0 && py < py0 + ph0 {
-                    if a.tabs[ti].active_pane_id != pid {
-                        a.tabs[ti].active_pane_id = pid
-                        a.sync_focus_flags()
-                        a.needs_full_redraw = true
-                        << true
-                    }
-                }
-            }
-        }
-    }
-    << false
-}
-
-fn (a &PromptApp) render_tab_strip(raster $&plat.SwRaster, fonts $&prend.FontContext, tb_y int, start_x int, tab_w int, bar_h int) {
-    for ti in 0:a.tabs.len {
-        tx0 := start_x + ti * tab_w
-        if tx0 + tab_w > a.width - 208 && start_x > 20 { <- }
-        is_act := ti == a.active_tab
-        tbg := pcore.sel_i(is_act, a.theme.canvas_bg, a.theme.elevated_bg)
-        raster.fill_rect(tx0, tb_y + 4, tab_w - 4, bar_h - 6, tbg)
-        if is_act {
-            raster.fill_rect(tx0, tb_y + 4, tab_w - 4, 2, a.theme.accent_rgb)
-        }
-        root_i := a.tabs[ti].root_idx
-        $pane_ids := []int{}
-        collect_tab_pane_ids(&a.tabs[ti].nodes, root_i, $&pane_ids)
-        $tlbl := a.tabs[ti].title + ""
-        if pane_ids.len > 1 { tlbl = tlbl + " [" + str(pane_ids.len) + "]" }
-        tcol := pcore.sel_i(is_act, a.theme.fg_rgb, a.theme.muted_rgb)
-        _ := fonts.draw_ui_text(raster, tx0 + 10, tb_y + (bar_h - 14) / 2, 12.0, tcol, 255, is_act, &tlbl, tx0 + 4, tb_y + 2, tx0 + tab_w - 8, tb_y + bar_h)
-    }
-    plus_x := start_x + a.tabs.len * tab_w
-    if plus_x + 28 < a.width - pcore.sel_i(start_x > 20, 200, 8) {
-        raster.fill_rect(plus_x, tb_y + 5, 26, bar_h - 10, a.theme.elevated_bg)
-        plus_s := "+"
-        _ := fonts.draw_ui_text(raster, plus_x + 9, tb_y + (bar_h - 15) / 2, 13.0, a.theme.muted_rgb, 240, true, &plus_s, plus_x, tb_y + 2, plus_x + 26, tb_y + bar_h)
-    }
-}
-
-pub fn (a $&PromptApp) render(raster $&plat.SwRaster, fonts $&prend.FontContext) {
-    a.sync_osc_ui_requests()
-    if fonts.apply_typography(a.cfg.font_size, a.cfg.line_height_pct, a.cfg.cell_width_pct) {
-        a.needs_full_redraw = true
-    }
-    raster.ensure_size(a.width, a.height)
-    a.layout(a.width, a.height, fonts)
-    full := a.needs_full_redraw || a.prefs_open
-
-    if full {
-        raster.fill_rect(0, 0, a.width, a.height, a.theme.surface_bg)
-    }
-
-    if full && a.cfg.chrome_style != pcore.CHROME_ZEN {
-        raster.fill_rect(0, 0, a.width, pcore.TITLEBAR_H, a.theme.elevated_bg)
-        raster.fill_rect(0, pcore.TITLEBAR_H - 1, a.width, 1, a.theme.border_rgb)
-        if plat.platform_has_left_controls() {
-            raster.fill_rect(16, 13, 12, 12, pcore.XU_BRAND_500)
-            raster.fill_rect(34, 13, 12, 12, pcore.XU_AMBER)
-            raster.fill_rect(52, 13, 12, 12, pcore.XU_SUCCESS)
-        }
-        if a.cfg.chrome_style == pcore.CHROME_COMPACT {
-            a.render_tab_strip(raster, fonts, 0, 84, 124, pcore.TITLEBAR_H)
-        } else {
-            pi := a.active_pane_index()
-            $win_title := pi18n.tr(a.locale, "app_title")
-            if pi >= 0 && a.panes[pi].term.osc.window_title.len > 0 {
-                win_title = a.panes[pi].term.osc.window_title + ""
-            }
-            tw := fonts.ui_text_width(13.0, &win_title)
-            tx := pcore.max_i(86, (a.width - tw) / 2)
-            _ := fonts.draw_ui_text(raster, tx, 10, 13.0, a.theme.fg_rgb, 255, true, &win_title, 80, 2, a.width - 204, pcore.TITLEBAR_H - 2)
-        }
-
-        btn_labels := ["|", "-", "?", "T", "*"]
-        btn_xs := [a.width - 194, a.width - 156, a.width - 118, a.width - 80, a.width - 42]
-        for bi in 0:5 {
-            bx := btn_xs[bi]
-            is_hi := (bi == 4 && a.prefs_open) || (bi == 2 && a.search_open)
-            bg := pcore.sel_i(is_hi, a.theme.accent_rgb, a.theme.surface_bg)
-            fg := pcore.sel_i(is_hi, 0xFFFFFF, a.theme.fg_rgb)
-            raster.fill_rect(bx, 7, 32, 24, bg)
-            raster.draw_border(bx, 7, 32, 24, a.theme.border_rgb)
-            lbl := btn_labels[bi]
-            _ := fonts.draw_ui_text(raster, bx + 11, 11, 12.0, fg, 240, true, &lbl, bx, 7, bx + 32, 31)
-        }
-
-        if a.is_tabbar_visible() {
-            tb_y := pcore.sel_i(a.cfg.tab_bar_mode == pcore.TABBAR_BOTTOM,
-                                a.height - pcore.sel_i(a.is_statusbar_visible(), pcore.STATUSBAR_H, 0) - pcore.TABBAR_H,
-                                pcore.TITLEBAR_H)
-            raster.fill_rect(0, tb_y, a.width, pcore.TABBAR_H, a.theme.surface_bg)
-            raster.fill_rect(0, tb_y + pcore.TABBAR_H - 1, a.width, 1, a.theme.border_rgb)
-            a.render_tab_strip(raster, fonts, tb_y, 8, 148, pcore.TABBAR_H)
-        }
-    }
-
-    if a.tabs.len > 0 {
-        ti := a.active_tab
-        root_i := a.tabs[ti].root_idx
-        $ids := []int{}
-        collect_tab_pane_ids(&a.tabs[ti].nodes, root_i, $&ids)
-        style := prend.pane_style_from_config(&a.cfg, ids.len > 1)
-        th_snap := pcore.theme_clone(&a.theme)
-        for i in 0:ids.len {
-            pi := a.find_pane_index(ids[i])
-            if pi >= 0 {
-                a.panes[pi].render(raster, fonts, &th_snap, &style, full)
-            }
-        }
-    }
-
-    if a.search_open {
-        sw := pcore.min_i(420, a.width - 40)
-        sx := a.width - sw - 20
-        sy := a.chrome_top_height() + 8
-        raster.fill_rect(sx, sy, sw, 32, a.theme.elevated_bg)
-        raster.draw_border(sx, sy, sw, 32, pcore.XU_SKY)
-        $disp := a.search_query + ""
-        if disp.len == 0 { disp = pi18n.tr(a.locale, "search_hint") }
-        else { disp = "Find: " + disp + "  (" + str(a.search_hits.len) + ")" }
-        col := pcore.sel_i(a.search_query.len > 0, a.theme.fg_rgb, a.theme.muted_rgb)
-        _ := fonts.draw_ui_text(raster, sx + 10, sy + 8, 12.0, col, 255, false, &disp, sx + 4, sy + 2, sx + sw - 6, sy + 30)
-    }
-
-    if a.prefs_open {
-        render_prefs_drawer(raster, fonts, a)
-    }
-
-    if a.is_statusbar_visible() {
-        sb_y := a.height - pcore.STATUSBAR_H
-        raster.fill_rect(0, sb_y, a.width, pcore.STATUSBAR_H, a.theme.elevated_bg)
-        raster.fill_rect(0, sb_y, a.width, 1, a.theme.border_rgb)
-        raster.fill_rect(12, sb_y + 9, 8, 8, a.theme.accent_rgb)
-        pi := a.active_pane_index()
-        if pi >= 0 {
-            tv := &a.panes[pi]
-            scr_lbl := pcore.sel_s(tv.term.grid.using_alt, pi18n.tr(a.locale, "alt_screen"), pi18n.tr(a.locale, "primary_screen"))
-            left_s := scr_lbl + "  ·  " + str(tv.term.grid.cols) + "x" + str(tv.term.grid.rows) + "  ·  " + a.theme.label + " (" + pcore.chrome_style_name(a.cfg.chrome_style) + ")  ·  " + tv.term.osc.cwd
-            _ := fonts.draw_ui_text(raster, 28, sb_y + 5, 11.5, a.theme.muted_rgb, 245, false, &left_s, 24, sb_y + 1, a.width - 280, a.height)
-
-            caps := plat.platform_caps()
-            right_s := pi18n.tr(a.locale, "marks_label") + "=" + str(tv.term.osc.marks.len) + "  ·  " + str(a.cfg.font_size) + "px  ·  gpu=" + caps.gpu_backend + "  ·  v" + pcore.PROMPT_VERSION
-            rw := fonts.ui_text_width(11.5, &right_s)
-            _ := fonts.draw_ui_text(raster, a.width - rw - 14, sb_y + 5, 11.5, a.theme.muted_rgb, 240, false, &right_s, a.width - rw - 24, sb_y + 1, a.width - 6, a.height)
-        }
-    }
-
-    a.needs_full_redraw = false
 }

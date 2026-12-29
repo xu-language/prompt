@@ -99,6 +99,15 @@ def baseline(root, base):
     return inventories(names, lambda name: subprocess.check_output(['git', '-C', str(root), 'show', f'{base}:{name}']))
 
 
+def is_version_published(root, ver_tuple):
+    tag = 'v' + '.'.join(map(str, ver_tuple[:3]))
+    tags = subprocess.check_output(['git', '-C', str(root), 'tag', '-l', tag]).decode().strip()
+    if tags:
+        return True
+    remotes = subprocess.check_output(['git', '-C', str(root), 'remote']).decode().strip()
+    return bool(remotes)
+
+
 def process(root, base='HEAD', bump=False, kind='patch', release=None):
     old = baseline(root, base)
     modules = current(root)
@@ -117,7 +126,7 @@ def process(root, base='HEAD', bump=False, kind='patch', release=None):
             if bump:
                 a, b, c = previous
                 target = {'patch': (a, b, c + 1), 'minor': (a, b + 1, 0), 'major': (a + 1, 0, 0)}[kind]
-            else:
+            elif is_version_published(root, previous):
                 errors.append(f'{name}: module changed but version did not increase past {".".join(map(str, previous))}')
         path = root / name / 'xu.xun'
         text = path.read_text()

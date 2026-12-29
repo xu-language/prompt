@@ -1,0 +1,111 @@
+@prompt/shell
+$xuos
+
+plat #prompt/platform
+
+pub struct ShellDirItem {
+    pub name string
+    pub is_dir bool
+    pub is_exec bool
+    pub size int
+}
+
+pub fn shell_fs_is_dir(path &string) bool {
+    << *path == "/" || *path == "/tmp" || *path == "/proc" || *path == "/bin"
+}
+
+pub fn shell_fs_exists(path &string) bool {
+    if shell_fs_is_dir(path) { << true }
+    sentinel := "__XUOS_NO_FILE__"
+    << plat.try_read(*path + "", sentinel + "") != sentinel
+}
+
+pub fn shell_fs_size(path &string) int {
+    sentinel := "__XUOS_NO_FILE__"
+    data := plat.try_read(*path + "", sentinel + "")
+    if data == sentinel { << -1 }
+    << data.len
+}
+
+pub fn shell_fs_list_dir(path &string) []ShellDirItem {
+    if *path == "/" {
+        << [
+            ShellDirItem{name: "bin", is_dir: true, is_exec: false, size: 0},
+            ShellDirItem{name: "proc", is_dir: true, is_exec: false, size: 0},
+            ShellDirItem{name: "tmp", is_dir: true, is_exec: false, size: 0}
+        ]
+    }
+    if *path == "/proc" {
+        << [
+            ShellDirItem{name: "app_out", is_dir: false, is_exec: false, size: 0},
+            ShellDirItem{name: "files", is_dir: false, is_exec: false, size: 0},
+            ShellDirItem{name: "stat", is_dir: false, is_exec: false, size: 0}
+        ]
+    }
+    if *path == "/tmp" {
+        << [
+            ShellDirItem{name: "config.xun", is_dir: false, is_exec: false, size: 0}
+        ]
+    }
+    << []ShellDirItem{}
+}
+
+pub fn shell_fs_write(path &string, data &string, append_mode bool) bool {
+    if !append_mode {
+        << plat.atomic_write_file(*path + "", *data + "")
+    }
+    prev := plat.try_read(*path + "", "")
+    << plat.atomic_write_file(*path + "", prev + *data)
+}
+
+pub fn shell_fs_mkdir(path &string, parents bool) bool {
+    _ := path
+    _ := parents
+    << false
+}
+
+pub fn shell_fs_remove(path &string, recursive bool) bool {
+    _ := path
+    _ := recursive
+    << false
+}
+
+pub fn shell_fs_rename(src &string, dst &string) bool {
+    _ := src
+    _ := dst
+    << false
+}
+
+pub fn shell_look_path(cmd &string, path_env &string) string {
+    _ := cmd
+    _ := path_env
+    << ""
+}
+
+pub fn shell_list_path_commands(path_env &string, prefix &string, max_items int) []string {
+    _ := path_env
+    _ := prefix
+    _ := max_items
+    << []string{}
+}
+
+pub fn shell_exec_external(
+    prog_path &string,
+    argv &[]string,
+    cwd &string,
+    env_keys &[]string,
+    env_vals &[]string,
+    stdin_data &string,
+    out_stdout $&string,
+    out_stderr $&string
+) int {
+    _ := prog_path
+    _ := argv
+    _ := cwd
+    _ := env_keys
+    _ := env_vals
+    _ := stdin_data
+    *out_stdout = ""
+    *out_stderr = "xush: external exec unsupported in standalone Ring-3 XUOS mode"
+    << 127
+}

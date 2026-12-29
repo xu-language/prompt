@@ -1,0 +1,364 @@
+@prompt/pty
+$unix
+
+pcore #prompt/core
+#ffi
+#os
+
+@repr("C")
+struct PosixWinSize {
+    ws_row u16
+    ws_col u16
+    ws_xpixel u16
+    ws_ypixel u16
+}
+
+extern "C" {
+    fn c_posix_openpt(flags c_int) c_int = "posix_openpt"
+    fn c_grantpt(fd c_int) c_int = "grantpt"
+    fn c_unlockpt(fd c_int) c_int = "unlockpt"
+    fn c_ptsname(fd c_int) c_ptr = "ptsname"
+    fn c_open(path c_ptr, flags c_int, ...) c_int = "open"
+    fn c_close(fd c_int) c_int = "close"
+    fn c_read(fd c_int, buf c_ptr, count c_size) int = "read"
+    fn c_write(fd c_int, buf c_ptr, count c_size) int = "write"
+    fn c_fcntl(fd c_int, cmd c_int, ...) c_int = "fcntl"
+    fn c_ioctl(fd c_int, req c_size, ...) c_int = "ioctl"
+    fn c_fork() c_int = "fork"
+    fn c_setsid() c_int = "setsid"
+    fn c_dup2(oldfd c_int, newfd c_int) c_int = "dup2"
+    fn c_chdir(path c_ptr) c_int = "chdir"
+    fn c_setenv(name c_ptr, val c_ptr, overwrite c_int) c_int = "setenv"
+    fn c_execvp(file c_ptr, argv c_ptr) c_int = "execvp"
+    fn c_waitpid(pid c_int, status c_ptr, options c_int) c_int = "waitpid"
+    fn c_kill(pid c_int, sig c_int) c_int = "kill"
+    fn c_signal(sig c_int, handler c_ptr) c_ptr = "signal"
+    fn c_sys_exit(status c_int) = "_exit"
+}
+
+fn posix_o_noctty() int {
+    if xu_target_os() == 0 { << 0x20000 }
+    << 0x100
+}
+
+fn posix_o_nonblock() int {
+    if xu_target_os() == 0 { << 0x0004 }
+    << 0x0800
+}
+
+fn posix_tiocswinsz() u64 {
+    if xu_target_os() == 0 { << u64(0x80087467) }
+    << u64(0x5414)
+}
+
+fn posix_tiocsctty() u64 {
+    if xu_target_os() == 0 { << u64(0x20007461) }
+    << u64(0x540E)
+}
+
+fn posix_is_would_block(err int) bool {
+    if err == 4 { << true } // EINTR
+    if xu_target_os() == 0 { << err == 35 } // macOS EAGAIN
+    << err == 11 // Linux EAGAIN
+}
+
+fn posix_decode_wait_status(raw_st int) int {
+    sig := raw_st & 0x7F
+    if sig == 0 {
+        << (raw_st >> 8) & 0xFF
+    }
+    << 128 + sig
+}
+
+pub fn native_default_shell() string {
+    sh := os.getenv("SHELL")
+    if sh.len > 0 { << sh }
+    if xu_target_os() == 0 { << "/bin/zsh" }
+    << "/bin/bash"
+}
+
+pub fn native_pty_spawn(
+    prog &string,
+    args &[]string,
+    cwd &string,
+    env_kv &[]string,
+    cols int,
+    rows int,
+    pw int,
+    ph int,
+    out_fd $&int,
+    out_pid $&int,
+    out_backend $&int
+) bool {
+    *out_fd = -1
+    *out_pid = -1
+    *out_backend = PTY_BACKEND_POSIX
+    if prog.len == 0 { << false }
+    noctty := posix_o_noctty()
+    unsafe {
+        mfd := int(c_posix_openpt(i32(2 | noctty)))
+        if mfd < 0 { << false }
+        if int(c_grantpt(i32(mfd))) != 0 || int(c_unlockpt(i32(mfd))) != 0 {
+            _ := c_close(i32(mfd))
+            << false
+        }
+        pts_ptr := c_ptsname(i32(mfd))
+        if ffi.is_null(pts_ptr) {
+            _ := c_close(i32(mfd))
+            << false
+        }
+        pts_path := ffi.string_from(pts_ptr)
+        c_pts := ffi.cstring(&pts_path)
+        if ffi.is_null(c_pts) {
+            _ := c_close(i32(mfd))
+            << false
+        }
+        sfd := int(c_open(c_pts, i32(2 | noctty)))
+        ffi.free(c_pts)
+        if sfd < 0 {
+            _ := c_close(i32(mfd))
+            << false
+        }
+
+        $ws := PosixWinSize{
+            ws_row: u16(pcore.clamp_i(rows, 2, 512)),
+            ws_col: u16(pcore.clamp_i(cols, 4, 512)),
+            ws_xpixel: u16(pcore.clamp_i(pw, 0, 16384)),
+            ws_ypixel: u16(pcore.clamp_i(ph, 0, 16384))
+        }
+        ws_ptr := (($&ws) as *raw PosixWinSize) as c_ptr
+        _ := c_ioctl(i32(mfd), posix_tiocswinsz(), ws_ptr)
+
+        // Pre-allocate C strings before fork() so child only executes async-signal-safe syscalls/libc calls.
+        c_prog := ffi.cstring(prog)
+        argc := args.len + 1
+        argv_mem := ffi.calloc((argc + 1) * 8)
+        ffi.write_ptr(argv_mem, 0, c_prog)
+        for ai in 0:args.len {
+            ap := ffi.cstring(&args[ai])
+            ffi.write_ptr(argv_mem, (ai + 1) * 8, ap)
+        }
+        ffi.write_ptr(argv_mem, argc * 8, ffi.null())
+        c_cwd := ffi.cstring(cwd)
+
+        $ek_ptrs := []c_ptr{}
+        $ev_ptrs := []c_ptr{}
+        for ei in 0:env_kv.len {
+            kv := env_kv[ei]
+            eq := pcore.index_of_byte(&kv, 61, 0)
+            if eq > 0 {
+                ks := kv[0:eq]
+                vs := kv[eq + 1 : kv.len]
+                ek_ptrs.push(ffi.cstring(&ks))
+                ev_ptrs.push(ffi.cstring(&vs))
+            }
+        }
+        k_term := "TERM"
+        v_term := "xterm-256color"
+        k_ct := "COLORTERM"
+        v_ct := "truecolor"
+        k_tp := "TERM_PROGRAM"
+        v_tp := "Prompt"
+        k_tv := "TERM_PROGRAM_VERSION"
+        v_tv := pcore.PROMPT_VERSION
+        ck_term := ffi.cstring(&k_term)
+        cv_term := ffi.cstring(&v_term)
+        ck_ct := ffi.cstring(&k_ct)
+        cv_ct := ffi.cstring(&v_ct)
+        ck_tp := ffi.cstring(&k_tp)
+        cv_tp := ffi.cstring(&v_tp)
+        ck_tv := ffi.cstring(&k_tv)
+        cv_tv := ffi.cstring(&v_tv)
+
+        pid := int(c_fork())
+        if pid < 0 {
+            for ai in 0:argc { ffi.free(ffi.read_ptr(argv_mem, ai * 8)) }
+            ffi.free(argv_mem)
+            ffi.free(c_cwd)
+            for ei in 0:ek_ptrs.len {
+                ffi.free(ek_ptrs[ei])
+                ffi.free(ev_ptrs[ei])
+            }
+            ffi.free(ck_term)
+            ffi.free(cv_term)
+            ffi.free(ck_ct)
+            ffi.free(cv_ct)
+            ffi.free(ck_tp)
+            ffi.free(cv_tp)
+            ffi.free(ck_tv)
+            ffi.free(cv_tv)
+            _ := c_close(i32(sfd))
+            _ := c_close(i32(mfd))
+            << false
+        }
+
+        if pid == 0 {
+            _ := c_close(i32(mfd))
+            _ := c_setsid()
+            _ := c_ioctl(i32(sfd), posix_tiocsctty(), i32(0))
+            _ := c_dup2(i32(sfd), i32(0))
+            _ := c_dup2(i32(sfd), i32(1))
+            _ := c_dup2(i32(sfd), i32(2))
+            if sfd > 2 {
+                _ := c_close(i32(sfd))
+            }
+            if cwd.len > 0 && !ffi.is_null(c_cwd) {
+                _ := c_chdir(c_cwd)
+            }
+            _ := c_setenv(ck_term, cv_term, i32(1))
+            _ := c_setenv(ck_ct, cv_ct, i32(1))
+            _ := c_setenv(ck_tp, cv_tp, i32(1))
+            _ := c_setenv(ck_tv, cv_tv, i32(1))
+            for ei in 0:ek_ptrs.len {
+                _ := c_setenv(ek_ptrs[ei], ev_ptrs[ei], i32(1))
+            }
+            // Restore standard signal dispositions
+            _ := c_signal(i32(2), ffi.null())  // SIGINT
+            _ := c_signal(i32(3), ffi.null())  // SIGQUIT
+            _ := c_signal(i32(13), ffi.null()) // SIGPIPE
+            _ := c_signal(i32(15), ffi.null()) // SIGTERM
+            _ := c_execvp(c_prog, argv_mem)
+            c_sys_exit(i32(127))
+        }
+
+        for ai in 0:argc { ffi.free(ffi.read_ptr(argv_mem, ai * 8)) }
+        ffi.free(argv_mem)
+        ffi.free(c_cwd)
+        for ei in 0:ek_ptrs.len {
+            ffi.free(ek_ptrs[ei])
+            ffi.free(ev_ptrs[ei])
+        }
+        ffi.free(ck_term)
+        ffi.free(cv_term)
+        ffi.free(ck_ct)
+        ffi.free(cv_ct)
+        ffi.free(ck_tp)
+        ffi.free(cv_tp)
+        ffi.free(ck_tv)
+        ffi.free(cv_tv)
+        _ := c_close(i32(sfd))
+
+        fl := int(c_fcntl(i32(mfd), i32(3), i32(0)))
+        if fl >= 0 {
+            _ := c_fcntl(i32(mfd), i32(4), i32(fl | posix_o_nonblock()))
+        }
+        _ := c_fcntl(i32(mfd), i32(2), i32(1)) // FD_CLOEXEC
+
+        *out_fd = mfd
+        *out_pid = pid
+        << true
+    }
+}
+
+pub fn native_pty_resize(fd int, pid int, cols int, rows int, pw int, ph int) bool {
+    if fd < 0 { << false }
+    $ws := PosixWinSize{
+        ws_row: u16(pcore.clamp_i(rows, 2, 512)),
+        ws_col: u16(pcore.clamp_i(cols, 4, 512)),
+        ws_xpixel: u16(pcore.clamp_i(pw, 0, 16384)),
+        ws_ypixel: u16(pcore.clamp_i(ph, 0, 16384))
+    }
+    unsafe {
+        ws_ptr := (($&ws) as *raw PosixWinSize) as c_ptr
+        rc := int(c_ioctl(i32(fd), posix_tiocswinsz(), ws_ptr))
+        if rc == 0 && pid > 0 {
+            _ := c_kill(i32(-pid), i32(28)) // SIGWINCH
+        }
+        << rc == 0
+    }
+}
+
+pub fn native_pty_write(fd int, data &string) int {
+    if fd < 0 || data.len == 0 { << 0 }
+    unsafe {
+        ptr := ffi.str_ptr(data)
+        $written := 0
+        while written < data.len {
+            rem := data.len - written
+            rc := c_write(i32(fd), ffi.offset(ptr, written), u64(rem))
+            if rc > 0 {
+                written += rc
+            } else if rc < 0 {
+                err := ffi.errno()
+                if err == 4 { -> } // EINTR
+                <-
+            } else {
+                <-
+            }
+        }
+        << written
+    }
+}
+
+pub fn native_pty_read(fd int, max_bytes int, out_eof $&bool) string {
+    *out_eof = false
+    if fd < 0 || max_bytes <= 0 { << "" }
+    cap := pcore.clamp_i(max_bytes, 256, 65536)
+    unsafe {
+        buf := ffi.malloc(cap)
+        if ffi.is_null(buf) { << "" }
+        $out := ""
+        $loops := 0
+        while loops < 8 {
+            rc := c_read(i32(fd), buf, u64(cap))
+            if rc > 0 {
+                out = out + ffi.string_n(buf, rc)
+                loops += 1
+                if rc < cap { <- }
+            } else if rc == 0 {
+                *out_eof = true
+                <-
+            } else {
+                err := ffi.errno()
+                if err == 4 { -> }
+                if !posix_is_would_block(err) {
+                    *out_eof = true
+                }
+                <-
+            }
+        }
+        ffi.free(buf)
+        << out
+    }
+}
+
+pub fn native_pty_poll_exit(pid int, out_code $&int) bool {
+    if pid <= 0 { << false }
+    unsafe {
+        $st := i32(0)
+        st_ptr := (($&st) as *raw i32) as c_ptr
+        rc := int(c_waitpid(i32(pid), st_ptr, i32(1))) // WNOHANG = 1
+        if rc == pid {
+            *out_code = posix_decode_wait_status(int(st))
+            << true
+        }
+        if rc < 0 && ffi.errno() == 10 { // ECHILD
+            *out_code = 0
+            << true
+        }
+    }
+    << false
+}
+
+pub fn native_pty_signal(pid int, sig int) bool {
+    if pid <= 0 || sig <= 0 { << false }
+    unsafe {
+        if int(c_kill(i32(-pid), i32(sig))) == 0 { << true }
+        << int(c_kill(i32(pid), i32(sig))) == 0
+    }
+}
+
+pub fn native_pty_close(fd int, pid int) {
+    unsafe {
+        if fd >= 0 {
+            _ := c_close(i32(fd))
+        }
+        if pid > 0 {
+            _ := c_kill(i32(-pid), i32(1)) // SIGHUP
+            _ := c_kill(i32(pid), i32(1))
+            $st := i32(0)
+            st_ptr := (($&st) as *raw i32) as c_ptr
+            _ := c_waitpid(i32(pid), st_ptr, i32(1))
+        }
+    }
+}

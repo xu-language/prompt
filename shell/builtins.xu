@@ -1,0 +1,501 @@
+@prompt/shell
+
+pcore #prompt/core
+plat #prompt/platform
+#encoding/base64
+
+pub struct StageExecOut {
+    pub stdout_s string
+    pub stderr_s string
+    pub exit_code int
+    pub should_exit bool
+}
+
+pub fn shell_builtin_names() []string {
+    << [
+        "alias", "box", "cat", "cd", "clear", "clip", "cp", "dirs", "echo",
+        "env", "exit", "export", "false", "grep", "head", "help", "history",
+        "ls", "mark", "mkdir", "mv", "notify", "palette", "popd", "printf",
+        "pushd", "pwd", "rm", "source", "status", "tail", "test", "touch",
+        "true", "type", "ui", "unalias", "uname", "unset", "version", "wc",
+        "which", "[", "."
+    ]
+}
+
+pub fn is_shell_builtin_name(name &string) bool {
+    b := shell_builtin_names()
+    for i in 0:b.len {
+        if b[i] == *name { << true }
+    }
+    << false
+}
+
+fn decode_echo_escapes(raw &string) string {
+    $out := ""
+    $i := 0
+    while i < raw.len {
+        c := (*raw)[i] & 255
+        if c == 92 && i + 1 < raw.len {
+            nc := (*raw)[i + 1] & 255
+            if nc == 110 { out.push_byte(10) i += 2 -> }
+            if nc == 114 { out.push_byte(13) i += 2 -> }
+            if nc == 116 { out.push_byte(9) i += 2 -> }
+            if nc == 101 || nc == 69 { out.push_byte(27) i += 2 -> }
+            if nc == 97 { out.push_byte(7) i += 2 -> }
+            if nc == 92 { out.push_byte(92) i += 2 -> }
+            if nc == 48 && i + 4 < raw.len && ((*raw)[i + 2] & 255) == 51 && ((*raw)[i + 3] & 255) == 51 {
+                out.push_byte(27)
+                i += 4
+                ->
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    << out
+}
+
+fn eval_test_range(cwd &string, args &[]string, lo int, hi int) bool {
+    if lo >= hi { << false }
+    // Lowest precedence: -o (logical OR)
+    for i in lo:hi {
+        if args[i] == "-o" && i > lo && i + 1 < hi {
+            << eval_test_range(cwd, args, lo, i) || eval_test_range(cwd, args, i + 1, hi)
+        }
+    }
+    // Next precedence: -a (logical AND)
+    for i in lo:hi {
+        if args[i] == "-a" && i > lo && i + 1 < hi {
+            << eval_test_range(cwd, args, lo, i) && eval_test_range(cwd, args, i + 1, hi)
+        }
+    }
+    $idx := lo
+    $invert := false
+    if idx < hi && args[idx] == "!" {
+        invert = true
+        idx += 1
+    }
+    $ok := false
+    rem := hi - idx
+    if rem == 1 {
+        ok = args[idx].len > 0
+    } else if rem == 2 {
+        op := args[idx]
+        val := args[idx + 1]
+        fp := normalize_dir_path(cwd, &val)
+        if op == "-z" { ok = val.len == 0 }
+        else if op == "-n" { ok = val.len > 0 }
+        else if op == "-e" { ok = shell_fs_exists(&fp) }
+        else if op == "-d" { ok = shell_fs_is_dir(&fp) }
+        else if op == "-f" { ok = shell_fs_exists(&fp) && !shell_fs_is_dir(&fp) }
+        else if op == "-s" { ok = shell_fs_size(&fp) > 0 }
+    } else if rem >= 3 {
+        lhs := args[idx]
+        op := args[idx + 1]
+        rhs := args[idx + 2]
+        if op == "=" || op == "==" { ok = lhs == rhs }
+        else if op == "!=" { ok = lhs != rhs }
+        else {
+            li := pcore.parse_int_def(&lhs, 0)
+            ri := pcore.parse_int_def(&rhs, 0)
+            if op == "-eq" { ok = li == ri }
+            else if op == "-ne" { ok = li != ri }
+            else if op == "-lt" { ok = li < ri }
+            else if op == "-le" { ok = li <= ri }
+            else if op == "-gt" { ok = li > ri }
+            else if op == "-ge" { ok = li >= ri }
+        }
+    }
+    if invert { ok = !ok }
+    << ok
+}
+
+fn eval_test_builtin(cwd &string, args &[]string) int {
+    $end := args.len
+    if args.len > 0 && args[0] == "[" {
+        if args[args.len - 1] != "]" { << 2 }
+        end = args.len - 1
+    }
+    << pcore.sel_i(eval_test_range(cwd, args, 1, end), 0, 1)
+}
+
+fn eval_ui_builtin(words &[]string, nl &string) StageExecOut {
+    esc := pcore.esc()
+    bel := pcore.bel()
+    if words.len < 2 || words[1] == "help" {
+        $o := esc + "[1mPrompt Live UI Customizer (`ui` / `Cmd+,` / `Cmd+Shift+P`):" + esc + "[0m" + *nl
+        o = o + "  ui theme <obsidian-dark|paper-light|dracula|nord|solarized-dark|gruvbox-dark>" + *nl
+        o = o + "  ui profile <default|coding|presentation|ops>" + *nl
+        o = o + "  ui chrome <full|compact|zen>     |  ui tabbar <top|bottom|auto|hidden>" + *nl
+        o = o + "  ui font <10..36>                 |  ui lineheight <90..180>" + *nl
+        o = o + "  ui pad <0..48>                   |  ui dim <0..60>" + *nl
+        o = o + "  ui cursor <block|bar|underline>  |  ui gutter <on|off> | ui statusbar <on|off>" + *nl
+        o = o + "  ui bg <#RRGGBB|reset>            |  ui fg <#RRGGBB|reset> | ui accent <#RRGGBB|reset>" + *nl
+        o = o + "  ui reset                         Reset dynamic & custom overrides" + *nl
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    sub := pcore.to_lower_ascii(&words[1])
+    if sub == "reset" {
+        seq := esc + "]110" + bel + esc + "]111" + bel + esc + "]112" + bel + esc + "]1337;SetProfile=kv:reset=1" + bel
+        << StageExecOut{stdout_s: seq + "Reset dynamic & custom UI overrides" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if (sub == "theme" || sub == "profile") && words.len >= 3 {
+        val := pcore.to_lower_ascii(&words[2])
+        tag := pcore.sel_s(sub == "theme", "theme:" + val, val + "")
+        << StageExecOut{stdout_s: esc + "]1337;SetProfile=" + tag + bel + "Applied " + sub + " -> " + val + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if (sub == "chrome" || sub == "tabbar" || sub == "font" || sub == "lineheight" || sub == "pad" || sub == "gap" || sub == "dim" || sub == "gutter" || sub == "statusbar" || sub == "accent") && words.len >= 3 {
+        val := words[2]
+        seq := esc + "]1337;SetProfile=kv:" + sub + "=" + val + bel
+        << StageExecOut{stdout_s: seq + "Applied ui " + sub + " -> " + val + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if sub == "cursor" && words.len >= 3 {
+        cv := pcore.to_lower_ascii(&words[2])
+        $ps := "2"
+        if cv == "bar" || cv == "beam" { ps = "6" }
+        else if cv == "underline" || cv == "line" { ps = "4" }
+        seq := esc + "[" + ps + " q" + esc + "]1337;SetProfile=kv:cursor=" + cv + bel
+        << StageExecOut{stdout_s: seq + "Cursor -> " + cv + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if (sub == "bg" || sub == "fg") && words.len >= 3 {
+        cv := words[2]
+        if pcore.to_lower_ascii(&cv) == "reset" {
+            rst := pcore.sel_s(sub == "bg", esc + "]111" + bel, esc + "]110" + bel)
+            << StageExecOut{stdout_s: rst + "Reset dynamic " + sub + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        osc_n := pcore.sel_s(sub == "bg", "11", "10")
+        << StageExecOut{stdout_s: esc + "]" + osc_n + ";" + cv + bel + "Dynamic " + sub + " -> " + cv + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    << StageExecOut{stdout_s: "", stderr_s: "ui: invalid subcommand (try `ui help`)" + *nl, exit_code: 1, should_exit: false}
+}
+
+pub fn (e $&ShellEnv) exec_builtin(words &[]string, stdin_s &string, nl &string) StageExecOut {
+    $fs_handled := false
+    fs_out := e.try_exec_fs_builtin(words, stdin_s, nl, $&fs_handled)
+    if fs_handled { << fs_out }
+
+    cmd := words[0]
+    esc := pcore.esc()
+    bel := pcore.bel()
+
+    if cmd == "help" {
+        $o := esc + "[1mxush " + pcore.PROMPT_VERSION + " — Pure-Xu Interactive Shell & Pipeline Engine:" + esc + "[0m" + *nl
+        o = o + "  Navigation : pwd, cd [-|dir], pushd, popd, dirs, ls [-la]" + *nl
+        o = o + "  Pipelines  : cat, grep [-ivnc], head [-n N], tail [-n N], wc [-lwc], echo [-ne], printf" + *nl
+        o = o + "  Files      : mkdir [-p], touch, rm [-rf], cp, mv, test / [ ... ]" + *nl
+        o = o + "  Shell      : env, export, unset, alias, unalias, history, type, which, source / ." + *nl
+        o = o + "  Terminal   : ui <...>, notify <msg>, clip [text], mark, palette, box, clear, status, exit" + *nl
+        o = o + "  Operators  : cmd1 | cmd2, &&, ||, ;, >, >>, <, 2>, 2>&1, \$(...), \${VAR:-def}, if/for/fn" + *nl
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "ui" { << eval_ui_builtin(words, nl) }
+    if cmd == "version" {
+        << StageExecOut{stdout_s: "xush " + pcore.PROMPT_VERSION + " (" + pcore.PROMPT_BUNDLE_ID + ")" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "uname" {
+        caps := plat.platform_caps()
+        << StageExecOut{stdout_s: "Prompt/" + caps.os_name + " gpu=" + caps.gpu_backend + " xu=0.21.3" + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "status" {
+        caps := plat.platform_caps()
+        $o := esc + "[1;38;2;16;185;129m[OK]" + esc + "[0m Prompt v" + pcore.PROMPT_VERSION + " (" + pcore.PROMPT_NAME_ZH + ")" + *nl
+        o = o + "  platform : " + caps.os_name + " (gpu=" + caps.gpu_backend + ")" + *nl
+        o = o + "  cwd      : " + e.cwd + *nl
+        o = o + "  commands : " + str(e.cmd_seq) + "  (aliases=" + str(e.alias_keys.len) + ", funcs=" + str(e.func_names.len) + ")" + *nl
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "pwd" {
+        << StageExecOut{stdout_s: e.cwd + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "cd" {
+        $target := "/"
+        $print_new := false
+        if words.len >= 2 {
+            if words[1] == "-" {
+                target = pcore.sel_s(e.oldpwd.len > 0, e.oldpwd + "", e.cwd + "")
+                print_new = true
+            } else {
+                target = words[1] + ""
+            }
+        } else {
+            h := e.get_var(&"HOME")
+            if h.len > 0 { target = h }
+        }
+        next_dir := normalize_dir_path(&e.cwd, &target)
+        if !shell_fs_is_dir(&next_dir) {
+            << StageExecOut{stdout_s: "", stderr_s: "cd: no such directory: " + words[pcore.min_i(1, words.len - 1)] + *nl, exit_code: 1, should_exit: false}
+        }
+        e.oldpwd = e.cwd + ""
+        e.cwd = next_dir + ""
+        op_s := e.oldpwd + ""
+        cp_s := e.cwd + ""
+        e.set_var(&"OLDPWD", &op_s)
+        e.set_var(&"PWD", &cp_s)
+        $out := ""
+        if print_new { out = e.cwd + *nl }
+        << StageExecOut{stdout_s: out, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "pushd" {
+        if words.len < 2 {
+            << StageExecOut{stdout_s: "", stderr_s: "pushd: usage: pushd <dir>" + *nl, exit_code: 1, should_exit: false}
+        }
+        next_dir := normalize_dir_path(&e.cwd, &words[1])
+        if !shell_fs_is_dir(&next_dir) {
+            << StageExecOut{stdout_s: "", stderr_s: "pushd: no such directory: " + words[1] + *nl, exit_code: 1, should_exit: false}
+        }
+        e.dir_stack.push(e.cwd + "")
+        e.oldpwd = e.cwd + ""
+        e.cwd = next_dir + ""
+        cp_s := e.cwd + ""
+        e.set_var(&"PWD", &cp_s)
+        << StageExecOut{stdout_s: e.cwd + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "popd" {
+        if e.dir_stack.len == 0 {
+            << StageExecOut{stdout_s: "", stderr_s: "popd: directory stack empty" + *nl, exit_code: 1, should_exit: false}
+        }
+        top := e.dir_stack[e.dir_stack.len - 1] + ""
+        e.dir_stack = e.dir_stack[0 : e.dir_stack.len - 1]
+        e.oldpwd = e.cwd + ""
+        e.cwd = top + ""
+        cp_s := e.cwd + ""
+        e.set_var(&"PWD", &cp_s)
+        << StageExecOut{stdout_s: e.cwd + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "dirs" {
+        $o := e.cwd
+        $i := e.dir_stack.len - 1
+        while i >= 0 {
+            o = o + " " + e.dir_stack[i]
+            i -= 1
+        }
+        << StageExecOut{stdout_s: o + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "echo" {
+        $no_nl := false
+        $interp_esc := false
+        $idx := 1
+        while idx < words.len && pcore.starts_with(&words[idx], "-") && words[idx].len > 1 {
+            w := words[idx]
+            $valid := true
+            for k in 1:w.len {
+                ch := w[k] & 255
+                if ch != 110 && ch != 101 && ch != 69 { valid = false }
+            }
+            if !valid { <- }
+            for k in 1:w.len {
+                ch := w[k] & 255
+                if ch == 110 { no_nl = true }
+                else if ch == 101 { interp_esc = true }
+                else if ch == 69 { interp_esc = false }
+            }
+            idx += 1
+        }
+        $o := ""
+        for i in idx:words.len {
+            if i > idx { o.push_byte(32) }
+            part := words[i]
+            if interp_esc { o = o + decode_echo_escapes(&part) }
+            else { o = o + part }
+        }
+        if !no_nl { o = o + *nl }
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "printf" {
+        if words.len < 2 {
+            << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        fmt_s := decode_echo_escapes(&words[1])
+        $ai := 2
+        $out := ""
+        $fi := 0
+        while fi < fmt_s.len {
+            c := fmt_s[fi] & 255
+            if c == 37 && fi + 1 < fmt_s.len {
+                nc := fmt_s[fi + 1] & 255
+                if nc == 37 {
+                    out.push_byte(37)
+                    fi += 2
+                    ->
+                }
+                $arg := ""
+                if ai < words.len {
+                    arg = words[ai] + ""
+                    ai += 1
+                }
+                if nc == 100 { out = out + str(pcore.parse_int_def(&arg, 0)) }
+                else { out = out + arg }
+                fi += 2
+                ->
+            }
+            if c == 10 && *nl == "\r\n" { out = out + "\r\n" }
+            else { out.push_byte(c) }
+            fi += 1
+        }
+        << StageExecOut{stdout_s: out, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "env" {
+        $o := ""
+        for i in 0:e.var_keys.len {
+            o = o + e.var_keys[i] + "=" + e.var_vals[i] + *nl
+        }
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "export" {
+        if words.len == 1 {
+            $o := ""
+            for i in 0:e.var_keys.len {
+                o = o + "export " + e.var_keys[i] + "=\"" + e.var_vals[i] + "\"" + *nl
+            }
+            << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        for i in 1:words.len {
+            kv := words[i]
+            eq := pcore.index_of_byte(&kv, 61, 0)
+            if eq > 0 {
+                k := kv[0:eq]
+                v := kv[eq + 1 : kv.len]
+                e.set_var(&k, &v)
+            }
+        }
+        << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "unset" {
+        for i in 1:words.len { e.unset_var(&words[i]) }
+        << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "alias" {
+        if words.len == 1 {
+            $o := ""
+            for i in 0:e.alias_keys.len {
+                o = o + "alias " + e.alias_keys[i] + "='" + e.alias_vals[i] + "'" + *nl
+            }
+            << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        for i in 1:words.len {
+            kv := words[i]
+            eq := pcore.index_of_byte(&kv, 61, 0)
+            if eq > 0 {
+                k := kv[0:eq]
+                v := kv[eq + 1 : kv.len]
+                e.set_alias(&k, &v)
+            }
+        }
+        << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "unalias" {
+        for i in 1:words.len { e.remove_alias(&words[i]) }
+        << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "history" {
+        $o := ""
+        for i in 0:e.history_log.len {
+            o = o + "  " + str(i + 1) + "  " + e.history_log[i] + *nl
+        }
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "type" || cmd == "which" {
+        if words.len < 2 {
+            << StageExecOut{stdout_s: "", stderr_s: cmd + ": missing name" + *nl, exit_code: 1, should_exit: false}
+        }
+        $o := ""
+        $ec := 0
+        path_env := e.get_var(&"PATH")
+        for i in 1:words.len {
+            nm := words[i]
+            al := e.get_alias(&nm)
+            if al.len > 0 {
+                o = o + nm + " is aliased to `" + al + "`" + *nl
+            } else if e.find_func(&nm) >= 0 {
+                o = o + nm + " is a shell function" + *nl
+            } else if is_shell_builtin_name(&nm) {
+                o = o + nm + " is a xush builtin" + *nl
+            } else {
+                ext := shell_look_path(&nm, &path_env)
+                if ext.len > 0 { o = o + ext + *nl }
+                else {
+                    o = o + nm + " not found" + *nl
+                    ec = 1
+                }
+            }
+        }
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: ec, should_exit: false}
+    }
+    if cmd == "test" || cmd == "[" {
+        << StageExecOut{stdout_s: "", stderr_s: "", exit_code: eval_test_builtin(&e.cwd, words), should_exit: false}
+    }
+    if cmd == "source" || cmd == "." {
+        if words.len < 2 {
+            << StageExecOut{stdout_s: "", stderr_s: cmd + ": filename argument required" + *nl, exit_code: 2, should_exit: false}
+        }
+        fp := normalize_dir_path(&e.cwd, &words[1])
+        sentinel := "__SOURCE_ERR__"
+        script := plat.try_read(fp, sentinel + "")
+        if script == sentinel {
+            << StageExecOut{stdout_s: "", stderr_s: cmd + ": " + words[1] + ": file not found" + *nl, exit_code: 1, should_exit: false}
+        }
+        res := e.eval_line(&script, *nl == "\r\n")
+        << StageExecOut{stdout_s: res.output, stderr_s: "", exit_code: res.exit_code, should_exit: res.should_exit}
+    }
+    if cmd == "notify" {
+        $title := "Prompt"
+        $body := "Done"
+        if words.len == 2 { body = words[1] }
+        else if words.len >= 3 {
+            title = words[1]
+            $acc := ""
+            for i in 2:words.len {
+                if i > 2 { acc.push_byte(32) }
+                acc = acc + words[i]
+            }
+            body = acc
+        }
+        << StageExecOut{stdout_s: esc + "]777;notify;" + title + ";" + body + bel, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "clip" {
+        $payload := *stdin_s + ""
+        if words.len >= 2 {
+            $acc := ""
+            for i in 1:words.len {
+                if i > 1 { acc.push_byte(32) }
+                acc = acc + words[i]
+            }
+            payload = acc
+        }
+        b64 := base64.encode_to_string(payload)
+        << StageExecOut{stdout_s: esc + "]52;c;" + b64 + bel, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "mark" {
+        << StageExecOut{stdout_s: esc + "]1337;SetMark" + bel, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "clear" {
+        << StageExecOut{stdout_s: esc + "[2J" + esc + "[H", stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "palette" {
+        $o := esc + "[1mANSI 16 + 24-bit TrueColor & Curly Underline:" + esc + "[0m" + *nl + "  "
+        for c in 0:16 { o = o + esc + "[48;5;" + str(c) + "m  " + esc + "[0m" }
+        o = o + *nl + "  "
+        for step in 0:24 {
+            r := 225 - step * 6
+            g := 29 + step * 7
+            b := 72 + step * 7
+            o = o + esc + "[48;2;" + str(r) + ";" + str(g) + ";" + str(b) + "m " + esc + "[0m"
+        }
+        o = o + "  " + esc + "[4:3;58;2;255;56;92mCurly Underline (SGR 4:3)" + esc + "[0m" + *nl
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "box" {
+        $o := esc + "(0lqqqqqqqqqqqqqqqqqqqqqqqqqqqqk" + esc + "(B" + *nl
+        o = o + esc + "(0x" + esc + "(B " + esc + "[1;38;2;56;189;248mDEC Special Graphics (VT100)" + esc + "[0m " + esc + "(0x" + esc + "(B" + *nl
+        o = o + esc + "(0mqqqqqqqqqqqqqqqqqqqqqqqqqqqqj" + esc + "(B" + *nl
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "true" { << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false} }
+    if cmd == "false" { << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 1, should_exit: false} }
+    if cmd == "exit" {
+        $code := e.last_exit
+        if words.len >= 2 { code = pcore.parse_int_def(&words[1], 0) }
+        << StageExecOut{stdout_s: "logout" + *nl, stderr_s: "", exit_code: code, should_exit: true}
+    }
+    << StageExecOut{stdout_s: "", stderr_s: "xush: unknown builtin: " + cmd + *nl, exit_code: 127, should_exit: false}
+}

@@ -16,11 +16,12 @@ fn emit_out(s &string) {
 }
 
 fn print_xush_help() {
-    println("xush " + pcore.PROMPT_VERSION + " — Pure-Xu Interactive Shell (" + pcore.PROMPT_BUNDLE_ID + ")")
+    println("xush " + pcore.PROMPT_VERSION + " — Pure-Xu Interactive Shell & Pipeline Engine (" + pcore.PROMPT_BUNDLE_ID + ")")
     println("Usage:")
-    println("  xush --version          Print version")
-    println("  xush --help             Print this help")
-    println("  xush -c \"<command>\"     Execute command string and exit")
+    println("  xush --version             Print version")
+    println("  xush --help                Print this help")
+    println("  xush -c \"<script>\"         Execute pipeline/script string and exit")
+    println("  xush <script.xush> [args]  Execute script file with positional \$1..\$9")
 }
 
 fn main() {
@@ -40,7 +41,27 @@ fn main() {
         if a == "-c" && i + 1 < args.len {
             ni := i + 1
             cmd := args[ni] + ""
+            $pargs := []string{}
+            for pi in (ni + 1):args.len { pargs.push(args[pi] + "") }
+            env.pos_args = pargs
             res := env.eval_line(&cmd, false)
+            emit_out(&res.output)
+            if res.exit_code != 0 {
+                <<< res.exit_code
+            }
+            <<
+        }
+        if !pcore.starts_with(&a, "-") {
+            sentinel := "__XUSH_NO_SCRIPT__"
+            script := plat.try_read(a + "", sentinel + "")
+            if script == sentinel {
+                println("xush: " + a + ": No such file")
+                <<< 127
+            }
+            $pargs := []string{}
+            for pi in (i + 1):args.len { pargs.push(args[pi] + "") }
+            env.pos_args = pargs
+            res := env.eval_line(&script, false)
             emit_out(&res.output)
             if res.exit_code != 0 {
                 <<< res.exit_code

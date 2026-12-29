@@ -1,0 +1,268 @@
+@prompt/pty
+$windows
+
+pcore #prompt/core
+#ffi
+#os
+
+const KEY_WIN_PTY = "prompt.pty.win_slots"
+const MAX_WIN_SLOTS = 32
+const SLOT_BYTES = 32
+const STILL_ACTIVE = 259
+
+extern "C" link "kernel32" {
+    fn c_create_pipe(h_read c_ptr, h_write c_ptr, sec c_ptr, size u32) c_int = "CreatePipe"
+    fn c_set_handle_info(h c_ptr, mask u32, flags u32) c_int = "SetHandleInformation"
+    fn c_create_process_a(
+        app c_ptr,
+        cmdline c_ptr,
+        proc_attr c_ptr,
+        thread_attr c_ptr,
+        inherit c_int,
+        flags u32,
+        env c_ptr,
+        cwd c_ptr,
+        startup c_ptr,
+        proc_info c_ptr
+    ) c_int = "CreateProcessA"
+    fn c_peek_named_pipe(
+        h c_ptr,
+        buf c_ptr,
+        buf_sz u32,
+        bytes_read c_ptr,
+        total_avail c_ptr,
+        bytes_left c_ptr
+    ) c_int = "PeekNamedPipe"
+    fn c_read_file(h c_ptr, buf c_ptr, to_read u32, got c_ptr, ov c_ptr) c_int = "ReadFile"
+    fn c_write_file(h c_ptr, buf c_ptr, to_write u32, put c_ptr, ov c_ptr) c_int = "WriteFile"
+    fn c_get_exit_code_process(h c_ptr, code c_ptr) c_int = "GetExitCodeProcess"
+    fn c_terminate_process(h c_ptr, code u32) c_int = "TerminateProcess"
+    fn c_close_handle(h c_ptr) c_int = "CloseHandle"
+}
+
+pub fn native_default_shell() string {
+    cs := os.getenv("COMSPEC")
+    if cs.len > 0 { << cs }
+    << "cmd.exe"
+}
+
+unsafe fn win_slots_base() c_ptr {
+    << ffi.process_slot_get_or_alloc(&KEY_WIN_PTY, MAX_WIN_SLOTS * SLOT_BYTES)
+}
+
+pub fn native_pty_spawn(
+    prog &string,
+    args &[]string,
+    cwd &string,
+    env_kv &[]string,
+    cols int,
+    rows int,
+    pw int,
+    ph int,
+    out_fd $&int,
+    out_pid $&int,
+    out_backend $&int
+) bool {
+    _ := env_kv
+    _ := cols
+    _ := rows
+    _ := pw
+    _ := ph
+    *out_fd = -1
+    *out_pid = -1
+    *out_backend = PTY_BACKEND_CONPTY
+    if prog.len == 0 { << false }
+    unsafe {
+        base := win_slots_base()
+        if ffi.is_null(base) { << false }
+        $slot := -1
+        for i in 0:MAX_WIN_SLOTS {
+            if ffi.read_i64(base, i * SLOT_BYTES) == 0 {
+                slot = i
+                <-
+            }
+        }
+        if slot < 0 { << false }
+
+        sa := ffi.calloc(24)
+        ffi.write_u32(sa, 0, u32(24))
+        ffi.write_i32(sa, 16, i32(1)) // bInheritHandle = TRUE
+
+        pipes := ffi.calloc(32)
+        ok_in := int(c_create_pipe(pipes, ffi.offset(pipes, 8), sa, u32(0))) != 0
+        ok_out := int(c_create_pipe(ffi.offset(pipes, 16), ffi.offset(pipes, 24), sa, u32(0))) != 0
+        ffi.free(sa)
+        if !ok_in || !ok_out {
+            for k in 0:4 {
+                hp := ffi.read_ptr(pipes, k * 8)
+                if !ffi.is_null(hp) { _ := c_close_handle(hp) }
+            }
+            ffi.free(pipes)
+            << false
+        }
+        in_r := ffi.read_ptr(pipes, 0)
+        in_w := ffi.read_ptr(pipes, 8)
+        out_r := ffi.read_ptr(pipes, 16)
+        out_w := ffi.read_ptr(pipes, 24)
+        ffi.free(pipes)
+
+        _ := c_set_handle_info(in_w, u32(1), u32(0))
+        _ := c_set_handle_info(out_r, u32(1), u32(0))
+
+        $cmdline := "\"" + *prog + "\""
+        for ai in 0:args.len {
+            cmdline = cmdline + " \"" + args[ai] + "\""
+        }
+        c_cmd := ffi.cstring(&cmdline)
+        $c_cwd := ffi.null()
+        if cwd.len > 0 { c_cwd = ffi.cstring(cwd) }
+
+        // STARTUPINFOA (104 bytes on x64): cb=0, dwFlags=60 (STARTF_USESTDHANDLES=0x100), hStdInput=80, hStdOutput=88, hStdError=96
+        si := ffi.calloc(104)
+        ffi.write_u32(si, 0, u32(104))
+        ffi.write_u32(si, 60, u32(0x100))
+        ffi.write_ptr(si, 80, in_r)
+        ffi.write_ptr(si, 88, out_w)
+        ffi.write_ptr(si, 96, out_w)
+        pi := ffi.calloc(24)
+
+        rc := int(c_create_process_a(ffi.null(), c_cmd, ffi.null(), ffi.null(), i32(1), u32(0x08000000), ffi.null(), c_cwd, si, pi))
+        ffi.free(c_cmd)
+        if !ffi.is_null(c_cwd) { ffi.free(c_cwd) }
+        ffi.free(si)
+        _ := c_close_handle(in_r)
+        _ := c_close_handle(out_w)
+        if rc == 0 {
+            _ := c_close_handle(in_w)
+            _ := c_close_handle(out_r)
+            ffi.free(pi)
+            << false
+        }
+        h_proc := ffi.read_ptr(pi, 0)
+        h_thr := ffi.read_ptr(pi, 8)
+        pid := int(ffi.read_u32(pi, 16))
+        _ := c_close_handle(h_thr)
+        ffi.free(pi)
+
+        off := slot * SLOT_BYTES
+        ffi.write_i64(base, off, 1)
+        ffi.write_ptr(base, off + 8, in_w)
+        ffi.write_ptr(base, off + 16, out_r)
+        ffi.write_ptr(base, off + 24, h_proc)
+
+        *out_fd = slot
+        *out_pid = pid
+        << true
+    }
+}
+
+pub fn native_pty_resize(fd int, pid int, cols int, rows int, pw int, ph int) bool {
+    _ := fd
+    _ := pid
+    _ := cols
+    _ := rows
+    _ := pw
+    _ := ph
+    << true
+}
+
+pub fn native_pty_write(fd int, data &string) int {
+    if fd < 0 || fd >= MAX_WIN_SLOTS || data.len == 0 { << 0 }
+    unsafe {
+        base := win_slots_base()
+        off := fd * SLOT_BYTES
+        if ffi.is_null(base) || ffi.read_i64(base, off) == 0 { << 0 }
+        in_w := ffi.read_ptr(base, off + 8)
+        $put := u32(0)
+        put_ptr := (($&put) as *raw u32) as c_ptr
+        if int(c_write_file(in_w, ffi.str_ptr(data), u32(data.len), put_ptr, ffi.null())) == 0 {
+            << 0
+        }
+        << int(put)
+    }
+}
+
+pub fn native_pty_read(fd int, max_bytes int, out_eof $&bool) string {
+    *out_eof = false
+    if fd < 0 || fd >= MAX_WIN_SLOTS || max_bytes <= 0 { << "" }
+    cap := pcore.clamp_i(max_bytes, 256, 32768)
+    unsafe {
+        base := win_slots_base()
+        off := fd * SLOT_BYTES
+        if ffi.is_null(base) || ffi.read_i64(base, off) == 0 {
+            *out_eof = true
+            << ""
+        }
+        out_r := ffi.read_ptr(base, off + 16)
+        $avail := u32(0)
+        avail_ptr := (($&avail) as *raw u32) as c_ptr
+        if int(c_peek_named_pipe(out_r, ffi.null(), u32(0), ffi.null(), avail_ptr, ffi.null())) == 0 {
+            *out_eof = true
+            << ""
+        }
+        if int(avail) <= 0 { << "" }
+        want := pcore.min_i(cap, int(avail))
+        buf := ffi.malloc(want)
+        if ffi.is_null(buf) { << "" }
+        $got := u32(0)
+        got_ptr := (($&got) as *raw u32) as c_ptr
+        ok := int(c_read_file(out_r, buf, u32(want), got_ptr, ffi.null())) != 0
+        $res := ""
+        if ok && int(got) > 0 {
+            res = ffi.string_n(buf, int(got))
+        }
+        ffi.free(buf)
+        << res
+    }
+}
+
+pub fn native_pty_poll_exit(pid int, out_code $&int) bool {
+    _ := pid
+    *out_code = 0
+    unsafe {
+        base := win_slots_base()
+        if ffi.is_null(base) { << false }
+        for i in 0:MAX_WIN_SLOTS {
+            off := i * SLOT_BYTES
+            if ffi.read_i64(base, off) != 0 {
+                hp := ffi.read_ptr(base, off + 24)
+                $ec := u32(0)
+                ec_ptr := (($&ec) as *raw u32) as c_ptr
+                if int(c_get_exit_code_process(hp, ec_ptr)) != 0 && int(ec) != STILL_ACTIVE {
+                    *out_code = int(ec)
+                    << true
+                }
+            }
+        }
+    }
+    << false
+}
+
+pub fn native_pty_signal(pid int, sig int) bool {
+    if pid <= 0 { << false }
+    _ := os.kill(pid, sig) >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn native_pty_close(fd int, pid int) {
+    _ := pid
+    if fd < 0 || fd >= MAX_WIN_SLOTS { << }
+    unsafe {
+        base := win_slots_base()
+        off := fd * SLOT_BYTES
+        if ffi.is_null(base) || ffi.read_i64(base, off) == 0 { << }
+        in_w := ffi.read_ptr(base, off + 8)
+        out_r := ffi.read_ptr(base, off + 16)
+        hp := ffi.read_ptr(base, off + 24)
+        ffi.write_i64(base, off, 0)
+        if !ffi.is_null(in_w) { _ := c_close_handle(in_w) }
+        if !ffi.is_null(out_r) { _ := c_close_handle(out_r) }
+        if !ffi.is_null(hp) {
+            _ := c_terminate_process(hp, u32(0))
+            _ := c_close_handle(hp)
+        }
+    }
+}

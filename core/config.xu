@@ -58,6 +58,7 @@ pub struct PromptConfig {
     pub cursor_shape int
     pub cursor_blink bool
     pub visual_bell bool
+    pub copy_on_select bool
     pub osc52_mode string
     pub bracketed_paste_sanitize bool
     pub shell_name string
@@ -154,6 +155,7 @@ pub fn config_default() PromptConfig {
         cursor_shape: CURSOR_BLOCK,
         cursor_blink: true,
         visual_bell: true,
+        copy_on_select: true,
         osc52_mode: "write-only",
         bracketed_paste_sanitize: true,
         shell_name: "xush",
@@ -366,6 +368,7 @@ pub fn parse_config_xun(raw &string) PromptConfig {
         else if key == "cursor_shape" { cfg.cursor_shape = parse_cursor_shape(&vlow) }
         else if key == "cursor_blink" { cfg.cursor_blink = parse_bool_val(&vlow, true) }
         else if key == "visual_bell" { cfg.visual_bell = parse_bool_val(&vlow, true) }
+        else if key == "copy_on_select" { cfg.copy_on_select = parse_bool_val(&vlow, true) }
         else if key == "osc52_clipboard" { cfg.osc52_mode = vlow }
         else if key == "bracketed_paste_sanitize" { cfg.bracketed_paste_sanitize = parse_bool_val(&vlow, true) }
         else if key == "shell" { if val.len > 0 { cfg.shell_name = val } }
@@ -405,6 +408,7 @@ pub fn serialize_config_xun(cfg &PromptConfig) string {
     o = o + "cursor_shape = \"" + cursor_shape_name(cfg.cursor_shape) + "\"\n"
     o = o + "cursor_blink = " + sel_s(cfg.cursor_blink, "true", "false") + "\n"
     o = o + "visual_bell = " + sel_s(cfg.visual_bell, "true", "false") + "\n"
+    o = o + "copy_on_select = " + sel_s(cfg.copy_on_select, "true", "false") + "\n"
     o = o + "scrollback_lines = " + str(cfg.scrollback_lines) + "\n"
     o = o + "osc52_clipboard = \"" + cfg.osc52_mode + "\"\n"
     o = o + "bracketed_paste_sanitize = " + sel_s(cfg.bracketed_paste_sanitize, "true", "false") + "\n"

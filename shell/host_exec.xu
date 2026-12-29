@@ -1,0 +1,340 @@
+@prompt/shell
+$hosted !wasi
+
+pcore #prompt/core
+#os
+#os/exec
+
+pub struct ShellDirItem {
+    pub name string
+    pub is_dir bool
+    pub is_exec bool
+    pub size int
+}
+
+fn try_stat_ex(path string, ok $&bool) os.StatInfo {
+    st := os.stat_ex(path) >>> (err) {
+        _ := err
+        *ok = false
+        << os.StatInfo{size: 0, is_dir: false, mode: 0, mod_time_ns: 0, atime_ns: 0, ino: 0, uid: 0, gid: 0, nlink: 0}
+    }
+    *ok = true
+    << st
+}
+
+fn try_dir_entries(path string) []os.DirEntry {
+    << os.entries(path) >>> (err) {
+        _ := err
+        << []os.DirEntry{}
+    }
+}
+
+fn close_file_quiet(f $&os.File) {
+    _ := f.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+pub fn shell_fs_is_dir(path &string) bool {
+    << os.is_dir(*path + "")
+}
+
+pub fn shell_fs_exists(path &string) bool {
+    $ok := false
+    _ := try_stat_ex(*path + "", $&ok)
+    << ok
+}
+
+pub fn shell_fs_size(path &string) int {
+    $ok := false
+    st := try_stat_ex(*path + "", $&ok)
+    if !ok { << -1 }
+    << st.size
+}
+
+pub fn shell_fs_list_dir(path &string) []ShellDirItem {
+    ents := try_dir_entries(*path + "")
+    $out := []ShellDirItem{}
+    for i in 0:ents.len {
+        nm := ents[i].name + ""
+        full := pcore.sel_s(*path == "/", "/" + nm, *path + "/" + nm)
+        $ok := false
+        st := try_stat_ex(full, $&ok)
+        sz := pcore.sel_i(ok, st.size, 0)
+        is_ex := ok && !ents[i].is_dir && (st.mode & 73) != 0
+        out.push(ShellDirItem{
+            name: nm,
+            is_dir: ents[i].is_dir,
+            is_exec: is_ex,
+            size: sz
+        })
+    }
+    << out
+}
+
+fn write_file_trunc(path string, data string) bool {
+    _ := os.write(path, data) >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn shell_fs_write(path &string, data &string, append_mode bool) bool {
+    if !append_mode {
+        << write_file_trunc(*path + "", *data + "")
+    }
+    $f := os.open_append(*path + "") >>> (err) {
+        _ := err
+        << write_file_trunc(*path + "", *data + "")
+    }
+    _ := f.write(*data + "") >>> (err) {
+        _ := err
+        close_file_quiet($&f)
+        << false
+    }
+    close_file_quiet($&f)
+    << true
+}
+
+pub fn shell_fs_mkdir(path &string, parents bool) bool {
+    if parents {
+        _ := os.mkdir_all(*path + "") >>> (err) {
+            _ := err
+            << false
+        }
+        << true
+    }
+    _ := os.mkdir(*path + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn shell_fs_remove(path &string, recursive bool) bool {
+    if recursive {
+        << os.remove_all(*path + "") == 0
+    }
+    _ := os.remove(*path + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn shell_fs_rename(src &string, dst &string) bool {
+    _ := os.rename(*src + "", *dst + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+fn split_path_list(path_env &string) []string {
+    $dirs := []string{}
+    if path_env.len == 0 { << dirs }
+    sep := os.path_list_separator()
+    $start := 0
+    $i := 0
+    while i < path_env.len {
+        if ((*path_env)[i] & 255) == sep {
+            if i > start {
+                dirs.push((*path_env)[start:i])
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if path_env.len > start {
+        dirs.push((*path_env)[start : path_env.len])
+    }
+    << dirs
+}
+
+pub fn shell_look_path(cmd &string, path_env &string) string {
+    if cmd.len == 0 { << "" }
+    psep := string_from_byte(os.path_separator())
+    if pcore.index_of_byte(cmd, 47, 0) >= 0 || pcore.index_of(cmd, psep + "", 0) >= 0 {
+        $ok := false
+        st := try_stat_ex(*cmd + "", $&ok)
+        if ok && !st.is_dir && (xu_target_os() == 2 || (st.mode & 73) != 0) {
+            << *cmd + ""
+        }
+        << ""
+    }
+    $eff_path := *path_env + ""
+    if eff_path.len == 0 {
+        eff_path = os.getenv("PATH")
+    }
+    dirs := split_path_list(&eff_path)
+    for di in 0:dirs.len {
+        cand := dirs[di] + psep + *cmd
+        $ok := false
+        st := try_stat_ex(cand + "", $&ok)
+        if ok && !st.is_dir && (xu_target_os() == 2 || (st.mode & 73) != 0) {
+            << cand
+        }
+    }
+    << ""
+}
+
+pub fn shell_list_path_commands(path_env &string, prefix &string, max_items int) []string {
+    $out := []string{}
+    if path_env.len == 0 || max_items <= 0 { << out }
+    dirs := split_path_list(path_env)
+    for di in 0:dirs.len {
+        if out.len >= max_items { <- }
+        ents := try_dir_entries(dirs[di] + "")
+        for ei in 0:ents.len {
+            if out.len >= max_items { <- }
+            nm := ents[ei].name + ""
+            if !ents[ei].is_dir && pcore.starts_with(&nm, *prefix + "") {
+                $dup := false
+                for oi in 0:out.len {
+                    if out[oi] == nm {
+                        dup = true
+                        <-
+                    }
+                }
+                if !dup { out.push(nm) }
+            }
+        }
+    }
+    << out
+}
+
+fn drain_exec_pipe(rf os.File, ch chan string) {
+    $f := rf
+    $acc := ""
+    while true {
+        chunk := f.read(32768) >>> (err) {
+            _ := err
+            <-
+        }
+        if chunk.len == 0 { <- }
+        acc.push_str(chunk)
+    }
+    close_file_quiet($&f)
+    ch <- acc
+}
+
+fn try_open_stdin_pipe(c $&exec.Cmd, ok $&bool) os.File {
+    f := c.stdin_pipe() >>> (err) {
+        _ := err
+        *ok = false
+        << os.closed_file()
+    }
+    *ok = true
+    << f
+}
+
+fn try_open_stdout_pipe(c $&exec.Cmd, ok $&bool) os.File {
+    f := c.stdout_pipe() >>> (err) {
+        _ := err
+        *ok = false
+        << os.closed_file()
+    }
+    *ok = true
+    << f
+}
+
+fn try_open_stderr_pipe(c $&exec.Cmd, ok $&bool) os.File {
+    f := c.stderr_pipe() >>> (err) {
+        _ := err
+        *ok = false
+        << os.closed_file()
+    }
+    *ok = true
+    << f
+}
+
+fn try_start_cmd(c $&exec.Cmd, err_out $&string) bool {
+    _ := c.start() >>> (err) {
+        *err_out = err.msg()
+        << false
+    }
+    << true
+}
+
+fn wait_cmd_code(c $&exec.Cmd) int {
+    _ := c.wait() >>> (err) {
+        msg := err.msg()
+        idx := pcore.index_of(&msg, "exit status ", 0)
+        if idx >= 0 {
+            sub := msg[idx + 12 : msg.len]
+            << pcore.parse_int_def(&sub, 1)
+        }
+        << 1
+    }
+    << 0
+}
+
+pub fn shell_exec_external(
+    prog_path &string,
+    argv &[]string,
+    cwd &string,
+    env_keys &[]string,
+    env_vals &[]string,
+    stdin_data &string,
+    out_stdout $&string,
+    out_stderr $&string
+) int {
+    *out_stdout = ""
+    *out_stderr = ""
+    if prog_path.len == 0 || argv.len == 0 { << 127 }
+    $c := exec.command(*prog_path + "")
+    $args_copy := []string{}
+    for i in 0:argv.len { args_copy.push(argv[i] + "") }
+    c.args = args_copy
+    if cwd.len > 0 { c.set_dir(*cwd + "") }
+    for i in 0:env_keys.len {
+        c.add_env(env_keys[i] + "=" + env_vals[i])
+    }
+
+    $has_stdin := false
+    $in_w := os.closed_file()
+    if stdin_data.len > 0 {
+        in_w = try_open_stdin_pipe($&c, $&has_stdin)
+    }
+    $ok_out := false
+    $out_r := try_open_stdout_pipe($&c, $&ok_out)
+    if !ok_out {
+        if has_stdin { close_file_quiet($&in_w) }
+        *out_stderr = "xush: failed to open stdout pipe"
+        << 126
+    }
+    $ok_err := false
+    $err_r := try_open_stderr_pipe($&c, $&ok_err)
+    if !ok_err {
+        if has_stdin { close_file_quiet($&in_w) }
+        close_file_quiet($&out_r)
+        *out_stderr = "xush: failed to open stderr pipe"
+        << 126
+    }
+    $start_err := ""
+    if !try_start_cmd($&c, $&start_err) {
+        if has_stdin { close_file_quiet($&in_w) }
+        close_file_quiet($&out_r)
+        close_file_quiet($&err_r)
+        *out_stderr = start_err
+        << 127
+    }
+    if has_stdin {
+        _ := in_w.write(*stdin_data + "") >>> (err) {
+            _ := err
+            << 0
+        }
+        close_file_quiet($&in_w)
+    }
+    out_ch := chan string{cap: 1}
+    err_ch := chan string{cap: 1}
+    xu drain_exec_pipe(out_r, out_ch)
+    xu drain_exec_pipe(err_r, err_ch)
+
+    exit_code := wait_cmd_code($&c)
+    *out_stdout = <-out_ch
+    *out_stderr = <-err_ch
+    << exit_code
+}

@@ -1,0 +1,338 @@
+@prompt/shell
+
+pcore #prompt/core
+plat #prompt/platform
+
+fn split_lines_preserve(text &string) []string {
+    $lines := []string{}
+    if text.len == 0 { << lines }
+    $pos := 0
+    while pos < text.len {
+        $nl := pcore.index_of_byte(text, 10, pos)
+        if nl < 0 {
+            lines.push((*text)[pos : text.len])
+            <-
+        }
+        $line := (*text)[pos:nl]
+        if line.len > 0 && (line[line.len - 1] & 255) == 13 {
+            line = line[0 : line.len - 1]
+        }
+        lines.push(line)
+        pos = nl + 1
+    }
+    << lines
+}
+
+pub fn (e $&ShellEnv) try_exec_fs_builtin(words &[]string, stdin_s &string, nl &string, handled $&bool) StageExecOut {
+    *handled = true
+    cmd := words[0]
+    esc := pcore.esc()
+
+    if cmd == "ls" {
+        $show_all := false
+        $long_fmt := false
+        $targets := []string{}
+        for i in 1:words.len {
+            w := words[i]
+            if pcore.starts_with(&w, "-") && w.len > 1 {
+                for k in 1:w.len {
+                    ch := w[k] & 255
+                    if ch == 97 { show_all = true }
+                    else if ch == 108 { long_fmt = true }
+                }
+            } else {
+                targets.push(w)
+            }
+        }
+        if targets.len == 0 { targets.push(".") }
+        $o := ""
+        for ti in 0:targets.len {
+            dir_p := normalize_dir_path(&e.cwd, &targets[ti])
+            if !shell_fs_is_dir(&dir_p) {
+                if shell_fs_exists(&dir_p) {
+                    o = o + targets[ti] + *nl
+                    ->
+                }
+                << StageExecOut{stdout_s: o, stderr_s: "ls: " + targets[ti] + ": No such file or directory" + *nl, exit_code: 1, should_exit: false}
+            }
+            items := shell_fs_list_dir(&dir_p)
+            $names := []string{}
+            for ii in 0:items.len {
+                nm := items[ii].name + ""
+                if !show_all && pcore.starts_with(&nm, ".") { -> }
+                names.push(nm)
+            }
+            sort_strings_inplace($&names)
+            for ni in 0:names.len {
+                nm := names[ni]
+                $is_d := false
+                $is_x := false
+                $sz := 0
+                for ii in 0:items.len {
+                    if items[ii].name == nm {
+                        is_d = items[ii].is_dir
+                        is_x = items[ii].is_exec
+                        sz = items[ii].size
+                        <-
+                    }
+                }
+                $disp := nm + ""
+                if is_d {
+                    disp = esc + "[1;38;2;56;189;248m" + nm + "/" + esc + "[0m"
+                } else if is_x {
+                    disp = esc + "[1;38;2;16;185;129m" + nm + "*" + esc + "[0m"
+                }
+                if long_fmt {
+                    kind_s := pcore.sel_s(is_d, "drwxr-xr-x", pcore.sel_s(is_x, "-rwxr-xr-x", "-rw-r--r--"))
+                    $sz_s := str(sz)
+                    while sz_s.len < 8 { sz_s = " " + sz_s }
+                    o = o + kind_s + " " + sz_s + "  " + disp + *nl
+                } else {
+                    if ni > 0 { o = o + "  " }
+                    o = o + disp
+                }
+            }
+            if !long_fmt && names.len > 0 { o = o + *nl }
+        }
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "cat" {
+        if words.len < 2 {
+            << StageExecOut{stdout_s: *stdin_s + "", stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        err_tag := "__PROMPT_CAT_ERR__"
+        $o := ""
+        for i in 1:words.len {
+            if words[i] == "-" {
+                o = o + *stdin_s
+                ->
+            }
+            fp := normalize_dir_path(&e.cwd, &words[i])
+            data := plat.try_read(fp, err_tag + "")
+            if data == err_tag {
+                << StageExecOut{stdout_s: o, stderr_s: "cat: " + words[i] + ": cannot read file" + *nl, exit_code: 1, should_exit: false}
+            }
+            o = o + data
+        }
+        if o.len > 0 && !pcore.ends_with(&o, "\n") { o = o + *nl }
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "head" || cmd == "tail" {
+        $n_lines := 10
+        $files := []string{}
+        $i := 1
+        while i < words.len {
+            if words[i] == "-n" && i + 1 < words.len {
+                ni := i + 1
+                n_lines = pcore.max_i(0, pcore.parse_int_def(&words[ni], 10))
+                i += 2
+                ->
+            }
+            files.push(words[i])
+            i += 1
+        }
+        $src := *stdin_s + ""
+        if files.len > 0 {
+            fp := normalize_dir_path(&e.cwd, &files[0])
+            err_tag := "__HEAD_ERR__"
+            src = plat.try_read(fp, err_tag + "")
+            if src == err_tag {
+                << StageExecOut{stdout_s: "", stderr_s: cmd + ": " + files[0] + ": cannot read file" + *nl, exit_code: 1, should_exit: false}
+            }
+        }
+        lines := split_lines_preserve(&src)
+        $start := 0
+        $end := pcore.min_i(n_lines, lines.len)
+        if cmd == "tail" {
+            start = pcore.max_i(0, lines.len - n_lines)
+            end = lines.len
+        }
+        $o := ""
+        for li in start:end {
+            o = o + lines[li] + *nl
+        }
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "grep" {
+        $icase := false
+        $invert := false
+        $line_num := false
+        $count_only := false
+        $pat := ""
+        $has_pat := false
+        $files := []string{}
+        for i in 1:words.len {
+            w := words[i]
+            if !has_pat && pcore.starts_with(&w, "-") && w.len > 1 {
+                for k in 1:w.len {
+                    ch := w[k] & 255
+                    if ch == 105 { icase = true }
+                    else if ch == 118 { invert = true }
+                    else if ch == 110 { line_num = true }
+                    else if ch == 99 { count_only = true }
+                }
+            } else if !has_pat {
+                pat = w
+                has_pat = true
+            } else {
+                files.push(w)
+            }
+        }
+        if !has_pat {
+            << StageExecOut{stdout_s: "", stderr_s: "grep: missing pattern" + *nl, exit_code: 2, should_exit: false}
+        }
+        $src := *stdin_s + ""
+        if files.len > 0 {
+            fp := normalize_dir_path(&e.cwd, &files[0])
+            err_tag := "__GREP_ERR__"
+            src = plat.try_read(fp, err_tag + "")
+            if src == err_tag {
+                << StageExecOut{stdout_s: "", stderr_s: "grep: " + files[0] + ": cannot read file" + *nl, exit_code: 2, should_exit: false}
+            }
+        }
+        lines := split_lines_preserve(&src)
+        needle := pcore.sel_s(icase, pcore.to_lower_ascii(&pat), pat + "")
+        $hits := 0
+        $o := ""
+        for li in 0:lines.len {
+            ln := lines[li]
+            hay := pcore.sel_s(icase, pcore.to_lower_ascii(&ln), ln + "")
+            $matched := pcore.index_of(&hay, needle + "", 0) >= 0
+            if invert { matched = !matched }
+            if matched {
+                hits += 1
+                if !count_only {
+                    $pfx := ""
+                    if line_num { pfx = str(li + 1) + ":" }
+                    o = o + pfx + ln + *nl
+                }
+            }
+        }
+        if count_only { o = str(hits) + *nl }
+        << StageExecOut{stdout_s: o, stderr_s: "", exit_code: pcore.sel_i(hits > 0, 0, 1), should_exit: false}
+    }
+    if cmd == "wc" {
+        $only_l := false
+        $only_w := false
+        $only_c := false
+        $files := []string{}
+        for i in 1:words.len {
+            w := words[i]
+            if pcore.starts_with(&w, "-") && w.len > 1 {
+                for k in 1:w.len {
+                    ch := w[k] & 255
+                    if ch == 108 { only_l = true }
+                    else if ch == 119 { only_w = true }
+                    else if ch == 99 { only_c = true }
+                }
+            } else {
+                files.push(w)
+            }
+        }
+        $src := *stdin_s + ""
+        if files.len > 0 {
+            fp := normalize_dir_path(&e.cwd, &files[0])
+            src = plat.try_read(fp, "")
+        }
+        $lc := 0
+        $wc := 0
+        $in_w := false
+        for i in 0:src.len {
+            b := src[i] & 255
+            if b == 10 { lc += 1 }
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                in_w = false
+            } else if !in_w {
+                in_w = true
+                wc += 1
+            }
+        }
+        if only_l && !only_w && !only_c {
+            << StageExecOut{stdout_s: str(lc) + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        if only_w && !only_l && !only_c {
+            << StageExecOut{stdout_s: str(wc) + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        if only_c && !only_l && !only_w {
+            << StageExecOut{stdout_s: str(src.len) + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        << StageExecOut{stdout_s: "  " + str(lc) + "  " + str(wc) + "  " + str(src.len) + *nl, stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "mkdir" {
+        $parents := false
+        $ec := 0
+        $err_s := ""
+        for i in 1:words.len {
+            if words[i] == "-p" { parents = true }
+            else {
+                fp := normalize_dir_path(&e.cwd, &words[i])
+                if !shell_fs_mkdir(&fp, parents) {
+                    ec = 1
+                    err_s = err_s + "mkdir: failed to create " + words[i] + *nl
+                }
+            }
+        }
+        << StageExecOut{stdout_s: "", stderr_s: err_s, exit_code: ec, should_exit: false}
+    }
+    if cmd == "touch" {
+        for i in 1:words.len {
+            fp := normalize_dir_path(&e.cwd, &words[i])
+            if !shell_fs_exists(&fp) {
+                empty := ""
+                _ := shell_fs_write(&fp, &empty, false)
+            }
+        }
+        << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    if cmd == "rm" {
+        $rec := false
+        $force := false
+        $ec := 0
+        $err_s := ""
+        for i in 1:words.len {
+            w := words[i]
+            if pcore.starts_with(&w, "-") && w.len > 1 {
+                for k in 1:w.len {
+                    ch := w[k] & 255
+                    if ch == 114 || ch == 82 { rec = true }
+                    else if ch == 102 { force = true }
+                }
+            } else {
+                fp := normalize_dir_path(&e.cwd, &w)
+                if !shell_fs_remove(&fp, rec) && !force {
+                    ec = 1
+                    err_s = err_s + "rm: cannot remove " + w + *nl
+                }
+            }
+        }
+        << StageExecOut{stdout_s: "", stderr_s: err_s, exit_code: ec, should_exit: false}
+    }
+    if cmd == "cp" || cmd == "mv" {
+        if words.len < 3 {
+            << StageExecOut{stdout_s: "", stderr_s: cmd + ": missing source or destination" + *nl, exit_code: 1, should_exit: false}
+        }
+        src_p := normalize_dir_path(&e.cwd, &words[1])
+        $dst_p := normalize_dir_path(&e.cwd, &words[2])
+        if shell_fs_is_dir(&dst_p) {
+            $base := words[1]
+            for bi in 0:words[1].len {
+                if (words[1][bi] & 255) == 47 && bi + 1 < words[1].len {
+                    base = words[1][bi + 1 : words[1].len]
+                }
+            }
+            dst_p = pcore.sel_s(dst_p == "/", "/" + base, dst_p + "/" + base)
+        }
+        if cmd == "mv" && shell_fs_rename(&src_p, &dst_p) {
+            << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+        }
+        sentinel := "__CP_READ_ERR__"
+        data := plat.try_read(src_p + "", sentinel + "")
+        if data == sentinel || !shell_fs_write(&dst_p, &data, false) {
+            << StageExecOut{stdout_s: "", stderr_s: cmd + ": failed: " + words[1] + " -> " + words[2] + *nl, exit_code: 1, should_exit: false}
+        }
+        if cmd == "mv" { _ := shell_fs_remove(&src_p, false) }
+        << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+    }
+    *handled = false
+    << StageExecOut{stdout_s: "", stderr_s: "", exit_code: 0, should_exit: false}
+}

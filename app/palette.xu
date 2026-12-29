@@ -1,0 +1,234 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+prend #prompt/render
+
+pub struct PaletteAction {
+    pub id string
+    pub label string
+    pub hint string
+}
+
+pub fn palette_all_actions() []PaletteAction {
+    << [
+        PaletteAction{id: "split_v", label: "Split Pane Vertically (Right)", hint: "Cmd+D"},
+        PaletteAction{id: "split_h", label: "Split Pane Horizontally (Down)", hint: "Cmd+Shift+D"},
+        PaletteAction{id: "zoom_pane", label: "Toggle Active Pane Zoom / Maximize", hint: "Cmd+Shift+Enter"},
+        PaletteAction{id: "broadcast", label: "Toggle Broadcast Input to All Panes", hint: "Cmd+Shift+I"},
+        PaletteAction{id: "new_tab", label: "New Workspace Tab", hint: "Cmd+T"},
+        PaletteAction{id: "close_pane", label: "Close Active Pane or Tab", hint: "Cmd+W"},
+        PaletteAction{id: "copy_last_out", label: "Copy Last Command Output (OSC 133)", hint: "Cmd+Shift+C"},
+        PaletteAction{id: "jump_prev_mark", label: "Jump to Previous Prompt Mark", hint: "Cmd+Up"},
+        PaletteAction{id: "jump_next_mark", label: "Jump to Next Prompt Mark", hint: "Cmd+Down"},
+        PaletteAction{id: "open_prefs", label: "Open Appearance & UI Customization", hint: "Cmd+,"},
+        PaletteAction{id: "chrome:full", label: "Chrome Layout: Full Title + Tab Bar", hint: "ui chrome full"},
+        PaletteAction{id: "chrome:compact", label: "Chrome Layout: Compact Unified Bar", hint: "ui chrome compact"},
+        PaletteAction{id: "chrome:zen", label: "Chrome Layout: Zen Borderless Canvas", hint: "Cmd+Shift+Z"},
+        PaletteAction{id: "tabbar:top", label: "Tab Bar Position: Top", hint: "ui tabbar top"},
+        PaletteAction{id: "tabbar:bottom", label: "Tab Bar Position: Bottom", hint: "ui tabbar bottom"},
+        PaletteAction{id: "tabbar:auto", label: "Tab Bar Position: Auto (2+ tabs)", hint: "ui tabbar auto"},
+        PaletteAction{id: "profile:default", label: "Apply Profile: Default", hint: "ui profile default"},
+        PaletteAction{id: "profile:coding", label: "Apply Profile: Coding", hint: "ui profile coding"},
+        PaletteAction{id: "profile:presentation", label: "Apply Profile: Presentation", hint: "ui profile presentation"},
+        PaletteAction{id: "profile:ops", label: "Apply Profile: Ops", hint: "ui profile ops"},
+        PaletteAction{id: "theme:obsidian-dark", label: "Theme: Obsidian Dark (XUOS Signature)", hint: "ui theme obsidian-dark"},
+        PaletteAction{id: "theme:paper-light", label: "Theme: Paper Light (Daylight)", hint: "ui theme paper-light"},
+        PaletteAction{id: "theme:dracula", label: "Theme: Dracula", hint: "ui theme dracula"},
+        PaletteAction{id: "theme:nord", label: "Theme: Nord", hint: "ui theme nord"},
+        PaletteAction{id: "theme:solarized-dark", label: "Theme: Solarized Dark", hint: "ui theme solarized-dark"},
+        PaletteAction{id: "theme:gruvbox-dark", label: "Theme: Gruvbox Dark", hint: "ui theme gruvbox-dark"},
+        PaletteAction{id: "reset_ui", label: "Reset Custom & Dynamic UI Overrides", hint: "ui reset"},
+        PaletteAction{id: "clear_sb", label: "Clear Display & Scrollback Buffer", hint: "Cmd+K"}
+    ]
+}
+
+fn fuzzy_subseq_match(query_low &string, hay_low &string) bool {
+    if query_low.len == 0 { << true }
+    if pcore.index_of(hay_low, *query_low + "", 0) >= 0 { << true }
+    $qi := 0
+    $hi := 0
+    while qi < query_low.len && hi < hay_low.len {
+        qc := (*query_low)[qi] & 255
+        if qc == 32 {
+            qi += 1
+            ->
+        }
+        if ((*hay_low)[hi] & 255) == qc {
+            qi += 1
+        }
+        hi += 1
+    }
+    while qi < query_low.len && ((*query_low)[qi] & 255) == 32 { qi += 1 }
+    << qi == query_low.len
+}
+
+pub fn filter_palette_actions(query &string) []PaletteAction {
+    all := palette_all_actions()
+    if query.len == 0 { << all }
+    qlow := pcore.to_lower_ascii(query)
+    $exact := []PaletteAction{}
+    $subseq := []PaletteAction{}
+    for i in 0:all.len {
+        combined := all[i].label + " " + all[i].id + " " + all[i].hint
+        clow := pcore.to_lower_ascii(&combined)
+        if pcore.index_of(&clow, qlow + "", 0) >= 0 {
+            exact.push(PaletteAction{id: all[i].id + "", label: all[i].label + "", hint: all[i].hint + ""})
+        } else if fuzzy_subseq_match(&qlow, &clow) {
+            subseq.push(PaletteAction{id: all[i].id + "", label: all[i].label + "", hint: all[i].hint + ""})
+        }
+    }
+    for i in 0:subseq.len {
+        exact.push(subseq[i])
+    }
+    << exact
+}
+
+pub fn execute_palette_action(a $&PromptApp, act_id &string) {
+    if *act_id == "split_v" { _ := a.split_active_pane(true) }
+    else if *act_id == "split_h" { _ := a.split_active_pane(false) }
+    else if *act_id == "zoom_pane" { a.toggle_pane_zoom() }
+    else if *act_id == "broadcast" {
+        a.broadcast_input = !a.broadcast_input
+        a.needs_full_redraw = true
+    } else if *act_id == "new_tab" { a.new_tab() }
+    else if *act_id == "close_pane" { _ := a.close_active_pane_or_tab() }
+    else if *act_id == "copy_last_out" { _ := a.copy_last_command_output() }
+    else if *act_id == "jump_prev_mark" {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].term.jump_prev_mark() { a.needs_full_redraw = true }
+    } else if *act_id == "jump_next_mark" {
+        pi := a.active_pane_index()
+        if pi >= 0 && a.panes[pi].term.jump_next_mark() { a.needs_full_redraw = true }
+    } else if *act_id == "open_prefs" {
+        a.prefs_open = true
+        a.needs_full_redraw = true
+    } else if *act_id == "reset_ui" {
+        a.reset_custom_ui_overrides()
+    } else if *act_id == "clear_sb" {
+        pi := a.active_pane_index()
+        if pi >= 0 {
+            a.panes[pi].term.grid.erase_in_display(2)
+            a.panes[pi].term.grid.erase_in_display(3)
+            a.needs_full_redraw = true
+        }
+    } else if pcore.starts_with(act_id, "theme:") {
+        a.set_theme_by_name((*act_id)[6 : act_id.len])
+    } else if pcore.starts_with(act_id, "profile:") {
+        _ := a.apply_profile((*act_id)[8 : act_id.len])
+    } else if pcore.starts_with(act_id, "chrome:") {
+        v := (*act_id)[7 : act_id.len]
+        a.cfg.chrome_style = pcore.parse_chrome_style(&v)
+        a.needs_full_redraw = true
+    } else if pcore.starts_with(act_id, "tabbar:") {
+        v := (*act_id)[7 : act_id.len]
+        a.cfg.tab_bar_mode = pcore.parse_tab_bar_mode(&v)
+        a.needs_full_redraw = true
+    }
+}
+
+pub fn palette_modal_bounds(win_w int, win_h int, out_x $&int, out_y $&int, out_w $&int, out_h $&int) {
+    pw := pcore.min_i(540, win_w - 40)
+    ph := pcore.min_i(340, win_h - 80)
+    *out_w = pw
+    *out_h = ph
+    *out_x = (win_w - pw) / 2
+    *out_y = pcore.max_i(24, pcore.TITLEBAR_H + 18)
+}
+
+pub fn render_command_palette(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp) {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    palette_modal_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    th := &app.theme
+
+    raster.fill_rect_alpha(px + 5, py + 6, pw, ph, 0x000000, 140)
+    raster.fill_rect(px, py, pw, ph, th.elevated_bg)
+    raster.draw_border(px, py, pw, ph, th.accent_rgb)
+
+    // Header & Search Box
+    raster.fill_rect(px + 1, py + 1, pw - 2, 30, th.surface_bg)
+    ttl := pi18n.tr(app.locale, "palette_title")
+    _ := fonts.draw_ui_text(raster, px + 14, py + 7, 12.0, th.fg_rgb, 255, true, &ttl, px + 8, py + 2, px + pw - 12, py + 29)
+
+    ib_y := py + 36
+    raster.fill_rect(px + 12, ib_y, pw - 24, 30, th.canvas_bg)
+    raster.draw_border(px + 12, ib_y, pw - 24, 30, pcore.XU_SKY)
+    $qdisp := app.palette_query + ""
+    qcol := pcore.sel_i(qdisp.len > 0, th.fg_rgb, th.muted_rgb)
+    if qdisp.len == 0 { qdisp = pi18n.tr(app.locale, "palette_hint") }
+    else { qdisp = "> " + qdisp }
+    _ := fonts.draw_ui_text(raster, px + 20, ib_y + 7, 12.0, qcol, 255, false, &qdisp, px + 16, ib_y + 2, px + pw - 18, ib_y + 28)
+
+    items := filter_palette_actions(&app.palette_query)
+    max_vis := pcore.max_i(1, (ph - 78) / 28)
+    sel := pcore.clamp_i(app.palette_sel, 0, pcore.max_i(0, items.len - 1))
+    $start := 0
+    if sel >= max_vis { start = sel - max_vis + 1 }
+    end := pcore.min_i(items.len, start + max_vis)
+
+    $row_i := 0
+    for idx in start:end {
+        ry := py + 72 + row_i * 28
+        is_sel := idx == sel
+        rbg := pcore.sel_i(is_sel, th.selection_bg, th.elevated_bg)
+        raster.fill_rect(px + 12, ry, pw - 24, 26, rbg)
+        if is_sel {
+            raster.fill_rect(px + 12, ry, 3, 26, th.accent_rgb)
+        }
+        lbl := items[idx].label
+        hint := items[idx].hint
+        _ := fonts.draw_ui_text(raster, px + 22, ry + 5, 12.0, th.fg_rgb, 250, is_sel, &lbl, px + 18, ry + 1, px + pw - 140, ry + 25)
+        hw := fonts.ui_text_width(11.0, &hint)
+        hx := px + pw - 22 - hw
+        _ := fonts.draw_ui_text(raster, hx, ry + 6, 11.0, th.muted_rgb, 230, false, &hint, px + pw - 140, ry + 1, px + pw - 16, ry + 25)
+        row_i += 1
+    }
+}
+
+pub fn handle_palette_click(app $&PromptApp, mx int, my int) bool {
+    $px := 0
+    $py := 0
+    $pw := 0
+    $ph := 0
+    palette_modal_bounds(app.width, app.height, $&px, $&py, $&pw, $&ph)
+    if mx < px || mx >= px + pw || my < py || my >= py + ph {
+        app.palette_open = false
+        app.needs_full_redraw = true
+        << true
+    }
+    if my >= py + 72 {
+        items := filter_palette_actions(&app.palette_query)
+        max_vis := pcore.max_i(1, (ph - 78) / 28)
+        sel := pcore.clamp_i(app.palette_sel, 0, pcore.max_i(0, items.len - 1))
+        $start := 0
+        if sel >= max_vis { start = sel - max_vis + 1 }
+        row_i := (my - (py + 72)) / 28
+        hit_idx := start + row_i
+        if row_i >= 0 && row_i < max_vis && hit_idx >= 0 && hit_idx < items.len {
+            act_id := items[hit_idx].id + ""
+            app.palette_open = false
+            execute_palette_action(app, &act_id)
+            app.needs_full_redraw = true
+        }
+    }
+    << true
+}
+
+pub fn render_toast_banner(raster $&plat.SwRaster, fonts $&prend.FontContext, app &PromptApp) {
+    if app.toast_ticks <= 0 || app.toast_body.len == 0 { << }
+    tw := pcore.min_i(360, app.width - 32)
+    th_h := 52
+    tx := app.width - tw - 16
+    ty := app.chrome_top_height() + 12
+    th := &app.theme
+    raster.fill_rect_alpha(tx + 3, ty + 4, tw, th_h, 0x000000, 120)
+    raster.fill_rect(tx, ty, tw, th_h, th.elevated_bg)
+    raster.draw_border(tx, ty, tw, th_h, th.accent_rgb)
+    raster.fill_rect(tx, ty, 4, th_h, th.accent_rgb)
+    _ := fonts.draw_ui_text(raster, tx + 12, ty + 7, 11.5, th.accent_rgb, 255, true, &app.toast_title, tx + 8, ty + 2, tx + tw - 8, ty + 24)
+    _ := fonts.draw_ui_text(raster, tx + 12, ty + 26, 11.5, th.fg_rgb, 245, false, &app.toast_body, tx + 8, ty + 22, tx + tw - 8, ty + th_h - 2)
+}

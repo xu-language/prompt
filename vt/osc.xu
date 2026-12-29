@@ -448,7 +448,13 @@ pub fn (o $&OscState) dispatch(
         } else if pcore.starts_with(&rest, "SetProfile=") {
             prof := rest[11:rest.len]
             clean_p := osc_sanitize_text(&prof, 64)
-            if clean_p.len > 0 { o.requested_profile = clean_p }
+            if clean_p.len > 0 && o.requested_profile.len < 1024 {
+                if o.requested_profile.len > 0 {
+                    o.requested_profile = o.requested_profile + "\n" + clean_p
+                } else {
+                    o.requested_profile = clean_p
+                }
+            }
         } else if pcore.starts_with(&rest, "SetMark") {
             *out_mark_row = cur_abs_row
             *out_mark_kind = MARK_PROMPT

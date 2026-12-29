@@ -29,6 +29,16 @@ pub fn tr(loc int, key string) string {
         if loc == LOCALE_JA { << "外観とUI設定 (Cmd+,)" }
         << "Appearance & UI Customization (Cmd+,)"
     }
+    if key == "palette_title" {
+        if loc == LOCALE_ZH { << "命令面板 (Cmd+Shift+P)" }
+        if loc == LOCALE_JA { << "コマンドパレット (Cmd+Shift+P)" }
+        << "Command Palette (Cmd+Shift+P)"
+    }
+    if key == "palette_hint" {
+        if loc == LOCALE_ZH { << "输入过滤操作、主题、预设或分屏控制..." }
+        if loc == LOCALE_JA { << "コマンドやテーマを検索..." }
+        << "Filter commands, themes, profiles, or panes..."
+    }
     if key == "lbl_theme" {
         if loc == LOCALE_ZH { << "配色主题" }
         if loc == LOCALE_JA { << "テーマ" }
@@ -53,6 +63,11 @@ pub fn tr(loc int, key string) string {
         if loc == LOCALE_ZH { << "光标与栏位" }
         if loc == LOCALE_JA { << "カーソルとバー" }
         << "Cursor & Bars"
+    }
+    if key == "lbl_tabbar_accent" {
+        if loc == LOCALE_ZH { << "标签位置与强调色" }
+        if loc == LOCALE_JA { << "タブ位置とアクセント" }
+        << "Tab Bar & Accent"
     }
     if key == "lbl_profile" {
         if loc == LOCALE_ZH { << "场景预设" }
@@ -88,6 +103,16 @@ pub fn tr(loc int, key string) string {
         if loc == LOCALE_ZH { << "语义标记" }
         if loc == LOCALE_JA { << "マーク" }
         << "MARKS"
+    }
+    if key == "broadcast_on" {
+        if loc == LOCALE_ZH { << "广播输入" }
+        if loc == LOCALE_JA { << "同報入力" }
+        << "BROADCAST"
+    }
+    if key == "zoomed_on" {
+        if loc == LOCALE_ZH { << "单窗放大" }
+        if loc == LOCALE_JA { << "最大化" }
+        << "ZOOMED"
     }
     << key
 }

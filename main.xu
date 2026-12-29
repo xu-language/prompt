@@ -20,11 +20,13 @@ fn print_help() {
     println("Prompt (" + pcore.PROMPT_NAME_ZH + ") " + pcore.PROMPT_VERSION + " — " + pcore.PROMPT_BUNDLE_ID)
     println("Usage:")
     println("  prompt                                Launch interactive GPU/framebuffer terminal")
+    println("  prompt --shell <xush|system|/path>    Select in-process xush or native OS PTY shell")
     println("  prompt --theme <name>                 Override theme (obsidian-dark|paper-light|dracula|nord|solarized-dark|gruvbox-dark)")
     println("  prompt --profile <name>               Start with profile (default|coding|presentation|ops)")
     println("  prompt --chrome <full|compact|zen>    Override window chrome density")
     println("  prompt --font-size <10..36>           Override monospace font size")
     println("  prompt --prefs                        Open with Appearance & UI Customization drawer visible")
+    println("  prompt --palette                      Open with Command Palette (Cmd+Shift+P) visible")
     println("  prompt --version                      Print version")
     println("  prompt --caps                         Print platform capability JSON")
     println("  prompt --smoke                        Run headless VT500 + Split-Pane + UI Customization self-test")
@@ -40,6 +42,7 @@ fn run_headless_or_smoke(
     cfg pcore.PromptConfig,
     is_smoke bool,
     open_prefs bool,
+    open_palette bool,
     shot_path &string,
     diag_path &string,
     init_cmd &string
@@ -47,12 +50,15 @@ fn run_headless_or_smoke(
     $fonts := prend.font_context_new(cfg.font_size, !is_smoke)
     $app := papp.app_new(pcore.DEF_WIN_W, pcore.DEF_WIN_H, cfg, "/tmp")
     app.prefs_open = open_prefs
+    app.palette_open = open_palette
     $raster := plat.sw_raster_new(app.width, app.height)
 
     pi0 := app.active_pane_index()
     if pi0 >= 0 {
         if init_cmd.len > 0 {
             _ := app.panes[pi0].run_command_line(*init_cmd + "")
+        } else if app.panes[pi0].pty.is_external() {
+            _ := app.panes[pi0].run_command_line("printf '\\033]133;A\\007$ \\033]133;B\\007uname\\033]133;C\\007\\nNATIVE_PTY_SIMD_FASTPATH_1234567890_ABCDEF\\n\\033]133;D;0\\007\\033]133;A\\007$ \\033]133;B\\007'")
         } else {
             _ := app.panes[pi0].run_command_line("palette")
             _ := app.panes[pi0].run_command_line("status")
@@ -60,8 +66,16 @@ fn run_headless_or_smoke(
     }
     _ := app.split_active_pane(true)
     pi1 := app.active_pane_index()
-    if pi1 >= 0 {
+    if pi1 >= 0 && !app.panes[pi1].pty.is_external() {
         _ := app.panes[pi1].run_command_line("box")
+    }
+    if pi0 >= 0 && app.panes[pi0].pty.is_external() {
+        $wait_i := 0
+        while wait_i < 40 && (app.panes[pi0].term.osc.marks.len < 2 || app.panes[pi0].term.simd_fast_bytes <= i64(0)) {
+            plat.platform_sleep_ms(12)
+            _ := app.tick()
+            wait_i += 1
+        }
     }
 
     app.render($&raster, $&fonts)
@@ -70,6 +84,7 @@ fn run_headless_or_smoke(
     if shot_path.len > 0 && plat.platform_is_hosted() {
         if !plat.host_desktop_save_png($&raster, shot_path) {
             println("[PROMPT] FAIL: could not write screenshot to " + *shot_path)
+            for ci in 0:app.panes.len { app.panes[ci].close_session() }
             << 1
         }
         println("[PROMPT] Saved screenshot: " + *shot_path)
@@ -79,6 +94,7 @@ fn run_headless_or_smoke(
         dj := app.panes[pi0].diagnostics_json()
         if !plat.atomic_write_file(*diag_path + "", dj) {
             println("[PROMPT] FAIL: could not write diagnostics JSON to " + *diag_path)
+            for ci in 0:app.panes.len { app.panes[ci].close_session() }
             << 1
         }
     }
@@ -93,16 +109,24 @@ fn run_headless_or_smoke(
         app.render($&raster, $&fonts)
         h_prefs := raster.pixel_sample_hash()
 
-        if h_dark == 0 || h_light == 0 || h_prefs == 0 || h_dark == h_light || h_light == h_prefs {
-            println("[PROMPT] SMOKE FAIL: invalid raster hash dark=" + str(h_dark) + " light=" + str(h_light) + " prefs=" + str(h_prefs))
+        app.prefs_open = false
+        app.palette_open = true
+        app.render($&raster, $&fonts)
+        h_pal := raster.pixel_sample_hash()
+
+        if h_dark == 0 || h_light == 0 || h_prefs == 0 || h_pal == 0 || h_dark == h_light || h_light == h_prefs || h_prefs == h_pal {
+            println("[PROMPT] SMOKE FAIL: invalid raster hash dark=" + str(h_dark) + " light=" + str(h_light) + " prefs=" + str(h_prefs) + " pal=" + str(h_pal))
+            for ci in 0:app.panes.len { app.panes[ci].close_session() }
             << 2
         }
         if pi0 < 0 || app.panes[pi0].term.osc.marks.len < 2 || app.panes[pi0].term.simd_fast_bytes <= i64(0) {
             println("[PROMPT] SMOKE FAIL: VT500 / OSC 133 / SIMD counters did not trigger")
+            for ci in 0:app.panes.len { app.panes[ci].close_session() }
             << 3
         }
-        println("[PROMPT] SMOKE PASS v" + pcore.PROMPT_VERSION + " panes=" + str(app.panes.len) + " themes=" + str(pcore.builtin_theme_names().len) + " marks=" + str(app.panes[pi0].term.osc.marks.len) + " simd_bytes=" + str(int(app.panes[pi0].term.simd_fast_bytes)) + " h_dark=" + str(h_dark) + " h_light=" + str(h_light) + " h_prefs=" + str(h_prefs))
+        println("[PROMPT] SMOKE PASS v" + pcore.PROMPT_VERSION + " panes=" + str(app.panes.len) + " themes=" + str(pcore.builtin_theme_names().len) + " marks=" + str(app.panes[pi0].term.osc.marks.len) + " simd_bytes=" + str(int(app.panes[pi0].term.simd_fast_bytes)) + " h_dark=" + str(h_dark) + " h_light=" + str(h_light) + " h_prefs=" + str(h_prefs) + " h_pal=" + str(h_pal))
     }
+    for ci in 0:app.panes.len { app.panes[ci].close_session() }
     << 0
 }
 
@@ -160,16 +184,28 @@ fn run_xuos_native() int {
         unsafe {
             got = plat.input_native_poll((($&ibuf[0]) as *raw u8) as u64, 256)
         }
-        $dirty := false
+        $dirty := app.tick()
         $off := 0
+        cw := fonts.cell_w
+        ch := fonts.cell_h
         while off + 16 <= got {
             ek := int(ibuf[off]) | (int(ibuf[off + 1]) << 8)
             ex := int(ibuf[off + 4]) | (int(ibuf[off + 5]) << 8)
             ey := int(ibuf[off + 8]) | (int(ibuf[off + 9]) << 8)
             ev := int(ibuf[off + 12]) | (int(ibuf[off + 13]) << 8) | (int(ibuf[off + 14]) << 16) | (int(ibuf[off + 15]) << 24)
             off += 16
-            if ek == 2 {
-                if app.handle_pointer_down(ex, ey) { dirty = true }
+            if ek == 1 {
+                btns := ev & 7
+                mods := (ev >> 16) & 0xFF
+                if app.handle_pointer_move(ex, ey, btns, mods, cw, ch) { dirty = true }
+            } else if ek == 2 {
+                btn := pcore.max_i(1, ev & 7)
+                mods := (ev >> 16) & 0xFF
+                if app.handle_pointer_down_ex(ex, ey, btn, mods, cw, ch) { dirty = true }
+            } else if ek == 3 {
+                btn := pcore.max_i(1, ev & 7)
+                mods := (ev >> 16) & 0xFF
+                if app.handle_pointer_up(ex, ey, btn, mods, cw, ch) { dirty = true }
             } else if ek == 6 {
                 code := ev & 0xFFFF
                 mods := (ev >> 16) & 0xFF
@@ -209,6 +245,7 @@ fn main() {
     $is_smoke := false
     $is_headless := false
     $open_prefs := false
+    $open_palette := false
     $shot_path := ""
     $diag_path := ""
     $init_cmd := ""
@@ -233,6 +270,12 @@ fn main() {
             is_headless = true
         } else if a == "--prefs" {
             open_prefs = true
+        } else if a == "--palette" {
+            open_palette = true
+        } else if a == "--shell" && i + 1 < args.len {
+            ni := i + 1
+            cfg.shell_name = args[ni] + ""
+            i += 1
         } else if a == "--theme" && i + 1 < args.len {
             ni := i + 1
             cfg.theme_name = pcore.to_lower_ascii(&args[ni])
@@ -267,7 +310,7 @@ fn main() {
     }
 
     if is_smoke || is_headless {
-        rc := run_headless_or_smoke(cfg, is_smoke, open_prefs, &shot_path, &diag_path, &init_cmd)
+        rc := run_headless_or_smoke(cfg, is_smoke, open_prefs, open_palette, &shot_path, &diag_path, &init_cmd)
         if rc != 0 { <<< rc }
         <<
     }
@@ -275,6 +318,7 @@ fn main() {
     $fonts := prend.font_context_new(cfg.font_size, true)
     $app := papp.app_new(pcore.DEF_WIN_W, pcore.DEF_WIN_H, cfg, plat.platform_initial_cwd())
     app.prefs_open = open_prefs
+    app.palette_open = open_palette
     $win := plat.host_desktop_window_empty()
     title := "令台 Prompt"
     if !plat.host_desktop_open($&win, &title, app.width, app.height) {
@@ -285,18 +329,36 @@ fn main() {
     plat.host_desktop_present($&win, $&raster)
 
     $req_exit := false
+    $last_cur_shape := -1
     while !req_exit && !app.request_exit {
         evs := plat.host_desktop_poll_events($&win, $&req_exit)
-        $dirty := false
+        $dirty := app.tick()
         $off := 0
+        cw := fonts.cell_w
+        ch := fonts.cell_h
         while off + 16 <= evs.len {
             ek := read_ev_i32(&evs, off)
             ex := read_ev_i32(&evs, off + 4)
             ey := read_ev_i32(&evs, off + 8)
             ev := read_ev_i32(&evs, off + 12)
             off += 16
-            if ek == 2 {
-                if app.handle_pointer_down(ex, ey) { dirty = true }
+            if ek == 1 {
+                btns := ev & 7
+                mods := (ev >> 16) & 0xFF
+                cshape := app.hover_cursor_shape(ex, ey)
+                if cshape != last_cur_shape {
+                    last_cur_shape = cshape
+                    plat.host_desktop_set_cursor($&win, cshape)
+                }
+                if app.handle_pointer_move(ex, ey, btns, mods, cw, ch) { dirty = true }
+            } else if ek == 2 {
+                btn := pcore.max_i(1, ev & 7)
+                mods := (ev >> 16) & 0xFF
+                if app.handle_pointer_down_ex(ex, ey, btn, mods, cw, ch) { dirty = true }
+            } else if ek == 3 {
+                btn := pcore.max_i(1, ev & 7)
+                mods := (ev >> 16) & 0xFF
+                if app.handle_pointer_up(ex, ey, btn, mods, cw, ch) { dirty = true }
             } else if ek == 7 {
                 pi := app.active_pane_index()
                 if pi >= 0 && app.panes[pi].scroll_lines(ev) { dirty = true }
@@ -345,6 +407,9 @@ fn main() {
         } else {
             plat.platform_sleep_ms(8)
         }
+    }
+    for i in 0:app.panes.len {
+        app.panes[i].close_session()
     }
     plat.host_desktop_close($&win)
 }

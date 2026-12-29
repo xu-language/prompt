@@ -1,25 +1,98 @@
 @prompt/zle
 
 pcore #prompt/core
+plat #prompt/platform
 psh #prompt/shell
 pcomp #prompt/comp
+#strings
 
 pub struct ZleSession {
     pub env psh.ShellEnv
     pub line string
+    pub cursor int
+    pub rendered_cursor_cols int
+    pub kill_buf string
     pub history []string
     pub hist_idx int
+    pub hist_prefix string
+    pub hist_browsing bool
+    pub rev_search bool
+    pub rev_query string
+    pub rev_match_idx int
+    pub syntax_highlight bool
+    pub autosuggest bool
+    pub history_path string
     pub esc_state int
     pub csi_buf string
     pub closed bool
 }
 
+fn default_history_file_path() string {
+    if !plat.platform_is_hosted() { << "" }
+    dir := plat.platform_data_dir()
+    if dir.len == 0 { << "" }
+    << dir + "/xush_history"
+}
+
+fn load_persistent_history(path &string) []string {
+    $out := []string{}
+    if path.len == 0 { << out }
+    raw := plat.try_read(*path + "", "")
+    if raw.len == 0 { << out }
+    $pos := 0
+    while pos < raw.len {
+        $nl := pcore.index_of_byte(&raw, 10, pos)
+        if nl < 0 { nl = raw.len }
+        line_raw := raw[pos:nl]
+        pos = nl + 1
+        t := strings.trim_space(&line_raw)
+        if t.len > 0 {
+            if out.len == 0 || out[out.len - 1] != t {
+                out.push(t)
+            }
+        }
+    }
+    if out.len > 1000 {
+        out = out[out.len - 1000 : out.len]
+    }
+    << out
+}
+
+fn save_persistent_history(path &string, hist &[]string) {
+    if path.len == 0 || !plat.platform_is_hosted() { << }
+    dir := plat.platform_data_dir()
+    _ := plat.platform_ensure_dir(dir)
+    $start := 0
+    if hist.len > 1000 { start = hist.len - 1000 }
+    $text := ""
+    for i in start:hist.len {
+        text = text + hist[i] + "\n"
+    }
+    _ := plat.atomic_write_file(*path + "", text)
+}
+
 pub fn zle_new(initial_cwd string) ZleSession {
+    hpath := default_history_file_path()
+    hist := load_persistent_history(&hpath)
+    $env := psh.shell_env_new(initial_cwd)
+    for i in 0:hist.len { env.history_log.push(hist[i] + "") }
+    hlen := hist.len
     << ZleSession{
-        env: psh.shell_env_new(initial_cwd),
+        env: env,
         line: "",
-        history: []string{},
-        hist_idx: 0,
+        cursor: 0,
+        rendered_cursor_cols: 0,
+        kill_buf: "",
+        history: hist,
+        hist_idx: hlen,
+        hist_prefix: "",
+        hist_browsing: false,
+        rev_search: false,
+        rev_query: "",
+        rev_match_idx: -1,
+        syntax_highlight: true,
+        autosuggest: true,
+        history_path: hpath,
         esc_state: 0,
         csi_buf: "",
         closed: false
@@ -30,19 +103,247 @@ pub fn (z &ZleSession) initial_stream() string {
     << z.env.welcome_banner() + z.env.format_prompt(true)
 }
 
-fn zle_erase_line_seq(old_line &string) string {
-    cols := pcore.string_display_cols(old_line)
-    if cols <= 0 { << "" }
+fn prev_utf8_boundary(s &string, pos int) int {
+    if pos <= 0 { << 0 }
+    $i := pcore.min_i(pos, s.len) - 1
+    while i > 0 && (((*s)[i] & 0xC0) == 0x80) {
+        i -= 1
+    }
+    << i
+}
+
+fn next_utf8_boundary(s &string, pos int) int {
+    if pos >= s.len { << s.len }
+    $step := 1
+    _ := pcore.utf8_decode_at(s, pos, $&step)
+    if step < 1 { step = 1 }
+    << pcore.min_i(s.len, pos + step)
+}
+
+fn is_word_sep(b int) bool {
+    << b == 32 || b == 9 || b == 47 || b == 45 || b == 95 || b == 46 || b == 59 || b == 124
+}
+
+fn word_left_pos(s &string, pos int) int {
+    $i := pcore.clamp_i(pos, 0, s.len)
+    while i > 0 && is_word_sep((*s)[i - 1] & 255) {
+        i = prev_utf8_boundary(s, i)
+    }
+    while i > 0 && !is_word_sep((*s)[i - 1] & 255) {
+        i = prev_utf8_boundary(s, i)
+    }
+    << i
+}
+
+fn word_right_pos(s &string, pos int) int {
+    $i := pcore.clamp_i(pos, 0, s.len)
+    while i < s.len && is_word_sep((*s)[i] & 255) {
+        i = next_utf8_boundary(s, i)
+    }
+    while i < s.len && !is_word_sep((*s)[i] & 255) {
+        i = next_utf8_boundary(s, i)
+    }
+    << i
+}
+
+fn (z &ZleSession) current_ghost() string {
+    if !z.autosuggest || z.rev_search || z.cursor != z.line.len || z.line.len == 0 {
+        << ""
+    }
+    << suggest_from_history(&z.history, &z.line)
+}
+
+// Redraws ONLY the editable input region after OSC 133;B without re-emitting prompt marks.
+fn (z $&ZleSession) redraw_input(show_ghost bool) string {
+    e := pcore.esc()
     $out := ""
-    bse := pcore.bs_erase()
-    for _ in 0:cols { out = out + bse }
+    if z.rendered_cursor_cols > 0 {
+        out = out + e + "[" + str(z.rendered_cursor_cols) + "D"
+    }
+    out = out + e + "[K"
+
+    if z.rev_search {
+        $match_s := ""
+        if z.rev_match_idx >= 0 && z.rev_match_idx < z.history.len {
+            match_s = z.history[z.rev_match_idx] + ""
+        }
+        disp := "(bck-i-search `" + z.rev_query + "`): " + match_s
+        cols := pcore.string_display_cols(&disp)
+        z.rendered_cursor_cols = cols
+        << out + e + "[38;2;56;189;248m(bck-i-search `" + z.rev_query + "`): " + e + "[0m" + match_s
+    }
+
+    ghost := pcore.sel_s(show_ghost, z.current_ghost(), "")
+    painted := highlight_command_line(&z.env, &z.line, &ghost, z.syntax_highlight)
+    out = out + painted
+
+    line_cols := pcore.string_display_cols(&z.line)
+    ghost_cols := pcore.string_display_cols(&ghost)
+    total_cols := line_cols + ghost_cols
+    prefix_s := (&z.line)[0 : pcore.clamp_i(z.cursor, 0, z.line.len)]
+    cur_cols := pcore.string_display_cols(&prefix_s)
+    if total_cols > cur_cols {
+        out = out + e + "[" + str(total_cols - cur_cols) + "D"
+    }
+    z.rendered_cursor_cols = cur_cols
     << out
 }
 
-fn (z $&ZleSession) replace_line(new_line string) string {
-    erase := zle_erase_line_seq(&z.line)
-    z.line = new_line
-    << erase + z.line
+fn (z $&ZleSession) update_reverse_search(older bool) {
+    if z.rev_query.len == 0 || z.history.len == 0 {
+        z.rev_match_idx = -1
+        <<
+    }
+    qlow := pcore.to_lower_ascii(&z.rev_query)
+    $start := z.history.len - 1
+    if older && z.rev_match_idx > 0 {
+        start = z.rev_match_idx - 1
+    } else if older && z.rev_match_idx == 0 {
+        <<
+    }
+    $idx := start
+    while idx >= 0 {
+        hlow := pcore.to_lower_ascii(&z.history[idx])
+        if pcore.index_of(&hlow, qlow + "", 0) >= 0 {
+            z.rev_match_idx = idx
+            z.line = z.history[idx] + ""
+            z.cursor = z.line.len
+            <<
+        }
+        idx -= 1
+    }
+}
+
+fn (z $&ZleSession) history_prev() string {
+    if z.history.len == 0 { << "" }
+    if !z.hist_browsing {
+        z.hist_prefix = (&z.line)[0 : z.cursor]
+        z.hist_idx = z.history.len
+        z.hist_browsing = true
+    }
+    $idx := z.hist_idx - 1
+    while idx >= 0 {
+        cand := z.history[idx]
+        if z.hist_prefix.len == 0 || pcore.starts_with(&cand, z.hist_prefix + "") {
+            z.hist_idx = idx
+            z.line = cand + ""
+            z.cursor = z.line.len
+            << z.redraw_input(false)
+        }
+        idx -= 1
+    }
+    << ""
+}
+
+fn (z $&ZleSession) history_next() string {
+    if !z.hist_browsing { << "" }
+    $idx := z.hist_idx + 1
+    while idx < z.history.len {
+        cand := z.history[idx]
+        if z.hist_prefix.len == 0 || pcore.starts_with(&cand, z.hist_prefix + "") {
+            z.hist_idx = idx
+            z.line = cand + ""
+            z.cursor = z.line.len
+            << z.redraw_input(false)
+        }
+        idx += 1
+    }
+    z.hist_idx = z.history.len
+    z.hist_browsing = false
+    z.line = z.hist_prefix + ""
+    z.cursor = z.line.len
+    << z.redraw_input(true)
+}
+
+fn (z $&ZleSession) insert_str_at_cursor(s &string) string {
+    if s.len == 0 { << "" }
+    z.hist_browsing = false
+    left := (&z.line)[0 : z.cursor]
+    right := (&z.line)[z.cursor : z.line.len]
+    z.line = left + *s + right
+    z.cursor += s.len
+    << z.redraw_input(true)
+}
+
+fn (z $&ZleSession) handle_csi_sequence(final_b int) string {
+    // Bracketed paste markers ESC[200~ and ESC[201~
+    if final_b == 126 && (z.csi_buf == "200" || z.csi_buf == "201") {
+        << ""
+    }
+    if z.rev_search {
+        z.rev_search = false
+    }
+    // Delete key ESC[3~
+    if final_b == 126 && z.csi_buf == "3" {
+        if z.cursor < z.line.len {
+            nxt := next_utf8_boundary(&z.line, z.cursor)
+            z.line = (&z.line)[0 : z.cursor] + (&z.line)[nxt : z.line.len]
+            z.hist_browsing = false
+            << z.redraw_input(true)
+        }
+        << ""
+    }
+    // Home: ESC[H or ESC[1~
+    if final_b == 72 || (final_b == 126 && z.csi_buf == "1") {
+        z.cursor = 0
+        << z.redraw_input(true)
+    }
+    // End: ESC[F or ESC[4~
+    if final_b == 70 || (final_b == 126 && z.csi_buf == "4") {
+        ghost := z.current_ghost()
+        if z.cursor == z.line.len && ghost.len > 0 {
+            z.line = z.line + ghost
+            z.cursor = z.line.len
+            << z.redraw_input(false)
+        }
+        z.cursor = z.line.len
+        << z.redraw_input(true)
+    }
+    // Alt/Ctrl + Left (1;3D or 1;5D) -> word backward
+    if final_b == 68 && (pcore.ends_with(&z.csi_buf, ";3") || pcore.ends_with(&z.csi_buf, ";5")) {
+        z.cursor = word_left_pos(&z.line, z.cursor)
+        << z.redraw_input(true)
+    }
+    // Alt/Ctrl + Right (1;3C or 1;5C) -> accept ghost word or word forward
+    if final_b == 67 && (pcore.ends_with(&z.csi_buf, ";3") || pcore.ends_with(&z.csi_buf, ";5")) {
+        ghost := z.current_ghost()
+        if z.cursor == z.line.len && ghost.len > 0 {
+            wend := word_right_pos(&ghost, 0)
+            part := ghost[0:wend]
+            z.line = z.line + part
+            z.cursor = z.line.len
+            << z.redraw_input(true)
+        }
+        z.cursor = word_right_pos(&z.line, z.cursor)
+        << z.redraw_input(true)
+    }
+    if final_b == 65 { // Up
+        << z.history_prev()
+    }
+    if final_b == 66 { // Down
+        << z.history_next()
+    }
+    if final_b == 68 { // Left
+        if z.cursor > 0 {
+            z.cursor = prev_utf8_boundary(&z.line, z.cursor)
+            << z.redraw_input(false)
+        }
+        << ""
+    }
+    if final_b == 67 { // Right: accept ghost suggestion if at EOL!
+        ghost := z.current_ghost()
+        if z.cursor == z.line.len && ghost.len > 0 {
+            z.line = z.line + ghost
+            z.cursor = z.line.len
+            << z.redraw_input(false)
+        }
+        if z.cursor < z.line.len {
+            z.cursor = next_utf8_boundary(&z.line, z.cursor)
+            << z.redraw_input(true)
+        }
+        << ""
+    }
+    << ""
 }
 
 // Feeds raw terminal input bytes into the line editor and returns output bytes to send to the terminal.
@@ -57,37 +358,45 @@ pub fn (z $&ZleSession) feed_input(input &string) string {
             if b == 91 || b == 79 { // '[' or 'O'
                 z.esc_state = 2
                 z.csi_buf = ""
+            } else if b == 98 || b == 66 { // Alt+B: word left
+                z.esc_state = 0
+                z.cursor = word_left_pos(&z.line, z.cursor)
+                out = out + z.redraw_input(true)
+            } else if b == 102 || b == 70 { // Alt+F: accept ghost word or word right
+                z.esc_state = 0
+                ghost := z.current_ghost()
+                if z.cursor == z.line.len && ghost.len > 0 {
+                    wend := word_right_pos(&ghost, 0)
+                    z.line = z.line + ghost[0:wend]
+                    z.cursor = z.line.len
+                    out = out + z.redraw_input(true)
+                } else {
+                    z.cursor = word_right_pos(&z.line, z.cursor)
+                    out = out + z.redraw_input(true)
+                }
+            } else if b == 127 || b == 8 { // Alt+Backspace: kill word left
+                z.esc_state = 0
+                wpos := word_left_pos(&z.line, z.cursor)
+                if wpos < z.cursor {
+                    z.kill_buf = (&z.line)[wpos : z.cursor]
+                    z.line = (&z.line)[0:wpos] + (&z.line)[z.cursor : z.line.len]
+                    z.cursor = wpos
+                    out = out + z.redraw_input(true)
+                }
             } else {
                 z.esc_state = 0
+                if z.rev_search {
+                    z.rev_search = false
+                    out = out + z.redraw_input(true)
+                }
             }
             ->
         }
         if z.esc_state == 2 {
             if b >= 64 && b <= 126 {
                 z.esc_state = 0
-                // Ignore bracketed paste wrappers ESC[200~ and ESC[201~
-                if b == 126 && (z.csi_buf == "200" || z.csi_buf == "201") {
-                    ->
-                }
-                if b == 65 { // Up arrow: previous history
-                    if z.history.len > 0 && z.hist_idx > 0 {
-                        z.hist_idx -= 1
-                        hi := z.hist_idx
-                        hstr := z.history[hi] + ""
-                        out = out + z.replace_line(hstr)
-                    }
-                } else if b == 66 { // Down arrow: next history
-                    if z.hist_idx + 1 < z.history.len {
-                        z.hist_idx += 1
-                        hi := z.hist_idx
-                        hstr := z.history[hi] + ""
-                        out = out + z.replace_line(hstr)
-                    } else if z.hist_idx < z.history.len {
-                        z.hist_idx = z.history.len
-                        out = out + z.replace_line("")
-                    }
-                }
-            } else if z.csi_buf.len < 16 {
+                out = out + z.handle_csi_sequence(b)
+            } else if z.csi_buf.len < 24 {
                 cb := $&z.csi_buf
                 cb.push_byte(b)
             }
@@ -97,12 +406,60 @@ pub fn (z $&ZleSession) feed_input(input &string) string {
             z.esc_state = 1
             ->
         }
+
+        // Reverse incremental history search mode (`Ctrl+R`)
+        if z.rev_search {
+            if b == 18 { // Ctrl+R again -> cycle older match
+                z.update_reverse_search(true)
+                out = out + z.redraw_input(false)
+                ->
+            }
+            if b == 7 || b == 3 { // Ctrl+G / Ctrl+C -> cancel search
+                z.rev_search = false
+                z.rev_query = ""
+                if b == 3 {
+                    z.line = ""
+                    z.cursor = 0
+                }
+                out = out + z.redraw_input(true)
+                ->
+            }
+            if b == 127 || b == 8 {
+                if z.rev_query.len > 0 {
+                    cut := prev_utf8_boundary(&z.rev_query, z.rev_query.len)
+                    z.rev_query = (&z.rev_query)[0:cut]
+                    z.update_reverse_search(false)
+                }
+                out = out + z.redraw_input(false)
+                ->
+            }
+            if b >= 32 && b != 127 {
+                rq := $&z.rev_query
+                rq.push_byte(b)
+                z.update_reverse_search(false)
+                out = out + z.redraw_input(false)
+                ->
+            }
+            // Fall through on Enter (13/10) or Ctrl+A/E to exit rev_search and execute/edit matched z.line!
+            z.rev_search = false
+            out = out + z.redraw_input(false)
+        }
+
         if b == 13 || b == 10 { // Enter
+            // Strip any ghost autosuggestion on screen before emitting OSC 133;C!
+            out = out + z.redraw_input(false)
             cmd_line := z.line + ""
             z.line = ""
-            if cmd_line.len > 0 {
+            z.cursor = 0
+            z.rendered_cursor_cols = 0
+            z.hist_browsing = false
+            trimmed_cmd := strings.trim_space(&cmd_line)
+            if trimmed_cmd.len > 0 {
                 if z.history.len == 0 || z.history[z.history.len - 1] != cmd_line {
                     z.history.push(cmd_line + "")
+                    z.env.history_log.push(cmd_line + "")
+                    hpath_snap := z.history_path + ""
+                    save_persistent_history(&hpath_snap, &z.history)
                 }
             }
             z.hist_idx = z.history.len
@@ -120,55 +477,183 @@ pub fn (z $&ZleSession) feed_input(input &string) string {
             ->
         }
         if b == 127 || b == 8 { // Backspace
-            if z.line.len > 0 {
-                $cut := z.line.len - 1
-                while cut > 0 && ((z.line[cut] & 0xC0) == 0x80) {
-                    cut -= 1
-                }
-                removed := (&z.line)[cut:z.line.len]
-                w := pcore.max_i(1, pcore.string_display_cols(&removed))
-                z.line = (&z.line)[0:cut]
-                bse := pcore.bs_erase()
-                for _ in 0:w { out = out + bse }
+            if z.cursor > 0 {
+                cut := prev_utf8_boundary(&z.line, z.cursor)
+                z.line = (&z.line)[0:cut] + (&z.line)[z.cursor : z.line.len]
+                z.cursor = cut
+                z.hist_browsing = false
+                out = out + z.redraw_input(true)
+            }
+            ->
+        }
+        if b == 1 { // Ctrl+A: Home
+            z.cursor = 0
+            out = out + z.redraw_input(true)
+            ->
+        }
+        if b == 5 { // Ctrl+E: End or accept ghost
+            ghost := z.current_ghost()
+            if z.cursor == z.line.len && ghost.len > 0 {
+                z.line = z.line + ghost
+                z.cursor = z.line.len
+                out = out + z.redraw_input(false)
+            } else {
+                z.cursor = z.line.len
+                out = out + z.redraw_input(true)
+            }
+            ->
+        }
+        if b == 2 { // Ctrl+B: Left
+            if z.cursor > 0 {
+                z.cursor = prev_utf8_boundary(&z.line, z.cursor)
+                out = out + z.redraw_input(false)
+            }
+            ->
+        }
+        if b == 6 { // Ctrl+F: Right or accept ghost
+            ghost := z.current_ghost()
+            if z.cursor == z.line.len && ghost.len > 0 {
+                z.line = z.line + ghost
+                z.cursor = z.line.len
+                out = out + z.redraw_input(false)
+            } else if z.cursor < z.line.len {
+                z.cursor = next_utf8_boundary(&z.line, z.cursor)
+                out = out + z.redraw_input(true)
+            }
+            ->
+        }
+        if b == 4 { // Ctrl+D: EOF on empty line, else delete forward
+            if z.line.len == 0 {
+                z.closed = true
+                out = out + "logout\r\n"
+                <-
+            }
+            if z.cursor < z.line.len {
+                nxt := next_utf8_boundary(&z.line, z.cursor)
+                z.line = (&z.line)[0 : z.cursor] + (&z.line)[nxt : z.line.len]
+                out = out + z.redraw_input(true)
             }
             ->
         }
         if b == 3 { // Ctrl+C
+            out = out + z.redraw_input(false)
             z.line = ""
+            z.cursor = 0
+            z.rendered_cursor_cols = 0
+            z.hist_browsing = false
             z.env.last_exit = 130
             out = out + "^C\r\n" + pcore.esc() + "]133;D;130" + pcore.bel() + z.env.format_prompt(true)
             ->
         }
-        if b == 12 { // Ctrl+L
-            e := pcore.esc()
-            out = out + e + "[2J" + e + "[H" + z.env.format_prompt(true) + z.line
+        if b == 11 { // Ctrl+K: kill to EOL
+            if z.cursor < z.line.len {
+                z.kill_buf = (&z.line)[z.cursor : z.line.len]
+                z.line = (&z.line)[0 : z.cursor]
+                out = out + z.redraw_input(false)
+            }
             ->
         }
-        if b == 21 { // Ctrl+U
-            out = out + z.replace_line("")
+        if b == 21 { // Ctrl+U: kill to BOL
+            if z.cursor > 0 {
+                z.kill_buf = (&z.line)[0 : z.cursor]
+                z.line = (&z.line)[z.cursor : z.line.len]
+                z.cursor = 0
+                out = out + z.redraw_input(true)
+            }
             ->
         }
-        if b == 9 { // Tab completion
-            if pcore.index_of_byte(&z.line, 32, 0) < 0 {
-                cr := pcomp.complete_command_prefix(&z.line)
-                if cr.common_suffix.len > 0 {
-                    z.line = z.line + cr.common_suffix
-                    out = out + cr.common_suffix
-                } else if cr.candidates.len > 1 {
-                    out = out + "\r\n"
-                    for ci in 0:cr.candidates.len {
-                        if ci > 0 { out = out + "  " }
-                        out = out + cr.candidates[ci]
+        if b == 23 { // Ctrl+W: kill word backward
+            wpos := word_left_pos(&z.line, z.cursor)
+            if wpos < z.cursor {
+                z.kill_buf = (&z.line)[wpos : z.cursor]
+                z.line = (&z.line)[0:wpos] + (&z.line)[z.cursor : z.line.len]
+                z.cursor = wpos
+                out = out + z.redraw_input(true)
+            }
+            ->
+        }
+        if b == 25 { // Ctrl+Y: yank kill buffer
+            kb := z.kill_buf + ""
+            if kb.len > 0 {
+                out = out + z.insert_str_at_cursor(&kb)
+            }
+            ->
+        }
+        if b == 20 { // Ctrl+T: transpose last 2 codepoints
+            if z.cursor > 0 && z.line.len >= 2 {
+                $pos := z.cursor
+                if pos == z.line.len {
+                    p1 := prev_utf8_boundary(&z.line, pos)
+                    p0 := prev_utf8_boundary(&z.line, p1)
+                    if p0 < p1 {
+                        c0 := (&z.line)[p0:p1]
+                        c1 := (&z.line)[p1:pos]
+                        z.line = (&z.line)[0:p0] + c1 + c0
+                        out = out + z.redraw_input(true)
                     }
-                    out = out + "\r\n" + z.env.format_prompt(true) + z.line
+                } else {
+                    p0 := prev_utf8_boundary(&z.line, pos)
+                    p2 := next_utf8_boundary(&z.line, pos)
+                    c0 := (&z.line)[p0:pos]
+                    c1 := (&z.line)[pos:p2]
+                    z.line = (&z.line)[0:p0] + c1 + c0 + (&z.line)[p2 : z.line.len]
+                    z.cursor = p2
+                    out = out + z.redraw_input(true)
                 }
             }
             ->
         }
+        if b == 18 { // Ctrl+R: reverse incremental search
+            z.rev_search = true
+            z.rev_query = ""
+            z.rev_match_idx = -1
+            out = out + z.redraw_input(false)
+            ->
+        }
+        if b == 12 { // Ctrl+L: clear screen & repaint
+            e := pcore.esc()
+            z.rendered_cursor_cols = 0
+            out = out + e + "[2J" + e + "[H" + z.env.format_prompt(true) + z.redraw_input(true)
+            ->
+        }
+        if b == 9 { // Tab: context-aware completion
+            cr := pcomp.complete_line(&z.env, &z.line, z.cursor)
+            if cr.common_suffix.len > 0 {
+                suf := cr.common_suffix + ""
+                out = out + z.insert_str_at_cursor(&suf)
+            } else if cr.candidates.len > 1 {
+                out = out + z.redraw_input(false) + "\r\n"
+                $col_acc := 0
+                for ci in 0:cr.candidates.len {
+                    cand := cr.candidates[ci]
+                    if ci > 0 {
+                        if col_acc + cand.len + 3 > 78 {
+                            out = out + "\r\n"
+                            col_acc = 0
+                        } else {
+                            out = out + "   "
+                            col_acc += 3
+                        }
+                    }
+                    out = out + cand
+                    col_acc += cand.len
+                }
+                z.rendered_cursor_cols = 0
+                out = out + "\r\n" + z.env.format_prompt(true) + z.redraw_input(true)
+            }
+            ->
+        }
         if b >= 32 {
-            ln := $&z.line
-            ln.push_byte(b)
-            out.push_byte(b)
+            // Batch contiguous UTF-8/ASCII printable bytes in one redraw!
+            $chunk := ""
+            chunk.push_byte(b)
+            while i < input.len {
+                nb := (*input)[i] & 255
+                if nb < 32 || nb == 127 { <- }
+                chunk.push_byte(nb)
+                i += 1
+            }
+            out = out + z.insert_str_at_cursor(&chunk)
         }
     }
     << out

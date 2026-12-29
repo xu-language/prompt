@@ -27,16 +27,17 @@ pane_gap = 4
 pane_dim_inactive_pct = 18
 background_opacity_pct = 100
 
-# Cursor, Bell & Security
+# Cursor, Selection, Bell & Security
 # cursor_shape: block | bar | underline
 cursor_shape = "block"
 cursor_blink = true
+copy_on_select = true
 visual_bell = true
 scrollback_lines = 10000
 osc52_clipboard = "write-only"
 bracketed_paste_sanitize = true
 
-# Default Shell & Locale
+# Default Shell ("xush" built-in engine, "system" native OS shell via PTY, or explicit binary path) & Locale
 shell = "xush"
 locale = "zh-CN"
 
@@ -47,7 +48,7 @@ locale = "zh-CN"
 # custom_selection = "#312B4A"
 # custom_accent = "#E11D48"
 
-# Named Profiles (switch via Cmd+, drawer or `ui profile <name>` / OSC 1337;SetProfile=<name>)
+# Named Profiles (switch via Cmd+, drawer, Cmd+Shift+P palette, or `ui profile <name>`)
 [profile.coding]
 theme = "obsidian-dark"
 chrome_style = "compact"

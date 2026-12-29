@@ -7,6 +7,13 @@ pub const PTY_BACKEND_POSIX = 1
 pub const PTY_BACKEND_CONPTY = 2
 pub const PTY_BACKEND_XUOS_CHAN = 3
 
+pub const SIG_HUP = 1
+pub const SIG_INT = 2
+pub const SIG_QUIT = 3
+pub const SIG_KILL = 9
+pub const SIG_TERM = 15
+pub const SIG_WINCH = 28
+
 pub struct WinSize {
     pub cols int
     pub rows int
@@ -14,12 +21,20 @@ pub struct WinSize {
     pub pixel_h int
 }
 
-// Capability-tracked PTY session lease & bidirectional byte ring transport.
-// Phase 0/1 uses deterministic in-process byte transport; Phase 2 attaches OS openpty/ConPTY/XuChannel handles.
+// Capability-tracked PTY session lease & multi-backend byte transport:
+// - PTY_BACKEND_INPROC (deterministic in-process xush <-> ZLE transport)
+// - PTY_BACKEND_POSIX (POSIX posix_openpt / TIOCSWINSZ / fork+setsid+TIOCSCTTY+execvp)
+// - PTY_BACKEND_CONPTY (Windows non-blocking subprocess pipe / ConPTY transport)
+// - PTY_BACKEND_XUOS_CHAN (XUOS Ring-3 XuChannel IPC capability pair)
 pub struct PtySession {
     pub lease_id int
     pub backend int
     pub open bool
+    pub os_fd int
+    pub child_pid int
+    pub child_exited bool
+    pub exit_code int
+    pub prog_name string
     pub winsize WinSize
     pub resize_epoch int
     pub master_to_slave string
@@ -28,11 +43,27 @@ pub struct PtySession {
     pub bytes_rx i64
 }
 
+pub fn pty_default_system_shell() string {
+    << native_default_shell()
+}
+
+pub fn pty_backend_name(backend int) string {
+    if backend == PTY_BACKEND_POSIX { << "posix-pty" }
+    if backend == PTY_BACKEND_CONPTY { << "win-conpty" }
+    if backend == PTY_BACKEND_XUOS_CHAN { << "xuos-chan" }
+    << "inproc-xush"
+}
+
 pub fn pty_open_inproc(lease_id int, cols int, rows int, pw int, ph int) PtySession {
     << PtySession{
         lease_id: lease_id,
         backend: PTY_BACKEND_INPROC,
         open: true,
+        os_fd: -1,
+        child_pid: -1,
+        child_exited: false,
+        exit_code: 0,
+        prog_name: "xush",
         winsize: WinSize{
             cols: pcore.clamp_i(cols, 4, 512),
             rows: pcore.clamp_i(rows, 2, 256),
@@ -47,25 +78,142 @@ pub fn pty_open_inproc(lease_id int, cols int, rows int, pw int, ph int) PtySess
     }
 }
 
+pub fn pty_open_command(
+    lease_id int,
+    prog string,
+    args &[]string,
+    cwd string,
+    env_kv &[]string,
+    cols int,
+    rows int,
+    pw int,
+    ph int
+) PtySession {
+    nc := pcore.clamp_i(cols, 4, 512)
+    nr := pcore.clamp_i(rows, 2, 256)
+    npw := pcore.max_i(0, pw)
+    nph := pcore.max_i(0, ph)
+    $fd := -1
+    $pid := -1
+    $bk := PTY_BACKEND_POSIX
+    if native_pty_spawn(&prog, args, &cwd, env_kv, nc, nr, npw, nph, $&fd, $&pid, $&bk) {
+        << PtySession{
+            lease_id: lease_id,
+            backend: bk,
+            open: true,
+            os_fd: fd,
+            child_pid: pid,
+            child_exited: false,
+            exit_code: 0,
+            prog_name: prog,
+            winsize: WinSize{cols: nc, rows: nr, pixel_w: npw, pixel_h: nph},
+            resize_epoch: 1,
+            master_to_slave: "",
+            slave_to_master: "",
+            bytes_tx: i64(0),
+            bytes_rx: i64(0)
+        }
+    }
+    $fallback := pty_open_inproc(lease_id, nc, nr, npw, nph)
+    fallback.open = false
+    << fallback
+}
+
+pub fn (p &PtySession) is_external() bool {
+    << p.backend != PTY_BACKEND_INPROC
+}
+
 pub fn (p $&PtySession) resize(cols int, rows int, pw int, ph int) {
     if !p.open { << }
     nc := pcore.clamp_i(cols, 4, 512)
     nr := pcore.clamp_i(rows, 2, 256)
-    if nc != p.winsize.cols || nr != p.winsize.rows || pw != p.winsize.pixel_w || ph != p.winsize.pixel_h {
-        p.winsize = WinSize{cols: nc, rows: nr, pixel_w: pcore.max_i(0, pw), pixel_h: pcore.max_i(0, ph)}
+    npw := pcore.max_i(0, pw)
+    nph := pcore.max_i(0, ph)
+    if nc != p.winsize.cols || nr != p.winsize.rows || npw != p.winsize.pixel_w || nph != p.winsize.pixel_h {
+        p.winsize = WinSize{cols: nc, rows: nr, pixel_w: npw, pixel_h: nph}
         p.resize_epoch += 1
+        if p.backend != PTY_BACKEND_INPROC && p.os_fd >= 0 {
+            _ := native_pty_resize(p.os_fd, p.child_pid, nc, nr, npw, nph)
+        }
     }
+}
+
+pub fn (p $&PtySession) pump_os() bool {
+    if !p.open || p.backend == PTY_BACKEND_INPROC || p.os_fd < 0 {
+        << false
+    }
+    $activity := false
+    if p.master_to_slave.len > 0 {
+        pending := p.master_to_slave + ""
+        sent := native_pty_write(p.os_fd, &pending)
+        if sent > 0 {
+            activity = true
+            if sent >= pending.len {
+                p.master_to_slave = ""
+            } else {
+                p.master_to_slave = pending[sent : pending.len]
+            }
+        }
+    }
+    $eof := false
+    rx_fd := pcore.sel_i(p.backend == PTY_BACKEND_XUOS_CHAN, p.os_fd, p.os_fd)
+    chunk := native_pty_read(rx_fd, 65536, $&eof)
+    if chunk.len > 0 {
+        p.slave_to_master = p.slave_to_master + chunk
+        p.bytes_rx += i64(chunk.len)
+        activity = true
+    }
+    if !p.child_exited && p.child_pid > 0 {
+        $code := 0
+        if native_pty_poll_exit(p.child_pid, $&code) {
+            p.child_exited = true
+            p.exit_code = code
+            // Drain any remaining buffered slave bytes after child exit
+            $eof2 := false
+            tail := native_pty_read(rx_fd, 65536, $&eof2)
+            if tail.len > 0 {
+                p.slave_to_master = p.slave_to_master + tail
+                p.bytes_rx += i64(tail.len)
+            }
+            activity = true
+        }
+    }
+    if eof && p.child_exited {
+        native_pty_close(p.os_fd, -1)
+        p.os_fd = -1
+        p.open = false
+    } else if eof && p.child_pid > 0 {
+        $code2 := 0
+        if native_pty_poll_exit(p.child_pid, $&code2) {
+            p.child_exited = true
+            p.exit_code = code2
+        }
+        native_pty_close(p.os_fd, -1)
+        p.os_fd = -1
+        p.open = false
+    }
+    << activity
 }
 
 pub fn (p $&PtySession) write_master(data &string) int {
     if !p.open || data.len == 0 { << 0 }
-    p.master_to_slave = p.master_to_slave + *data
     p.bytes_tx += i64(data.len)
+    if p.backend != PTY_BACKEND_INPROC && p.os_fd >= 0 {
+        tx_fd := pcore.sel_i(p.backend == PTY_BACKEND_XUOS_CHAN, p.child_pid, p.os_fd)
+        if p.master_to_slave.len == 0 {
+            sent := native_pty_write(tx_fd, data)
+            if sent < data.len {
+                p.master_to_slave = p.master_to_slave + (*data)[sent : data.len]
+            }
+            << data.len
+        }
+    }
+    p.master_to_slave = p.master_to_slave + *data
     << data.len
 }
 
 pub fn (p $&PtySession) take_slave_input() string {
-    if p.master_to_slave.len == 0 { << "" }
+    if p.backend != PTY_BACKEND_INPROC || p.master_to_slave.len == 0 { << "" }
     out := p.master_to_slave
     p.master_to_slave = ""
     << out
@@ -79,13 +227,28 @@ pub fn (p $&PtySession) write_slave(data &string) int {
 }
 
 pub fn (p $&PtySession) take_master_output() string {
+    if p.backend != PTY_BACKEND_INPROC {
+        _ := p.pump_os()
+    }
     if p.slave_to_master.len == 0 { << "" }
     out := p.slave_to_master
     p.slave_to_master = ""
     << out
 }
 
+pub fn (p &PtySession) send_signal(sig int) bool {
+    if p.backend == PTY_BACKEND_INPROC || p.child_pid <= 0 || p.child_exited {
+        << false
+    }
+    << native_pty_signal(p.child_pid, sig)
+}
+
 pub fn (p $&PtySession) close() {
+    if p.backend != PTY_BACKEND_INPROC && (p.os_fd >= 0 || (p.child_pid > 0 && !p.child_exited)) {
+        native_pty_close(p.os_fd, pcore.sel_i(p.child_exited, -1, p.child_pid))
+        p.os_fd = -1
+        p.child_exited = true
+    }
     p.open = false
     p.master_to_slave = ""
     p.slave_to_master = ""

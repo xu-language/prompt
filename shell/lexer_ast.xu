@@ -1,0 +1,563 @@
+@prompt/shell
+
+pcore #prompt/core
+#strings
+
+pub const TOK_WORD = 0
+pub const TOK_PIPE = 1
+pub const TOK_AND = 2
+pub const TOK_OR = 3
+pub const TOK_SEMI = 4
+pub const TOK_REDIR_IN = 5
+pub const TOK_REDIR_OUT = 6
+pub const TOK_REDIR_APP = 7
+pub const TOK_REDIR_ERR = 8
+pub const TOK_REDIR_ERR_APP = 9
+pub const TOK_REDIR_ERR_TO_OUT = 10
+
+pub const CHAIN_END = 0
+pub const CHAIN_SEQ = 1
+pub const CHAIN_AND = 2
+pub const CHAIN_OR = 3
+
+pub struct ShellToken {
+    pub kind int
+    pub text string
+    pub quoted bool
+}
+
+pub struct RedirSpec {
+    pub kind int
+    pub target string
+}
+
+pub struct SimpleCmd {
+    pub assign_keys []string
+    pub assign_vals []string
+    pub words []string
+    pub word_quoted []bool
+    pub redirs []RedirSpec
+}
+
+pub struct PipelineAst {
+    pub negated bool
+    pub stages []SimpleCmd
+    pub next_op int
+}
+
+fn is_var_start(c int) bool {
+    << (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_var_char(c int) bool {
+    << is_var_start(c) || (c >= 48 && c <= 57)
+}
+
+pub fn is_valid_ident(s &string) bool {
+    if s.len == 0 || !is_var_start((*s)[0] & 255) { << false }
+    for i in 1:s.len {
+        if !is_var_char((*s)[i] & 255) { << false }
+    }
+    << true
+}
+
+pub fn is_hex6_color_at(s &string, pos int) bool {
+    if pos + 7 > s.len || ((*s)[pos] & 255) != 35 { << false }
+    for k in 1:7 {
+        if pcore.hex_nibble((*s)[pos + k] & 255) < 0 { << false }
+    }
+    if pos + 7 == s.len { << true }
+    nb := (*s)[pos + 7] & 255
+    << nb == 32 || nb == 9 || nb == 10 || nb == 13 || nb == 59 || nb == 124 || nb == 38
+}
+
+fn expand_dollar_at(env $&ShellEnv, src &string, idx_in int, out_next $&int) string {
+    $i := idx_in + 1
+    if i >= src.len {
+        *out_next = i
+        << "$"
+    }
+    c0 := (*src)[i] & 255
+    if c0 == 63 { // $?
+        *out_next = i + 1
+        << str(env.last_exit)
+    }
+    if c0 == 36 { // $$
+        *out_next = i + 1
+        << str(env.shell_pid)
+    }
+    if c0 == 35 { // $#
+        *out_next = i + 1
+        << str(env.pos_args.len)
+    }
+    if c0 == 48 { // $0
+        *out_next = i + 1
+        << "xush"
+    }
+    if c0 >= 49 && c0 <= 57 { // $1..$9
+        pidx := (c0 - 49)
+        *out_next = i + 1
+        if pidx < env.pos_args.len { << env.pos_args[pidx] + "" }
+        << ""
+    }
+    if c0 == 64 || c0 == 42 { // $@ / $*
+        *out_next = i + 1
+        $joined := ""
+        for pi in 0:env.pos_args.len {
+            if pi > 0 { joined.push_byte(32) }
+            joined = joined + env.pos_args[pi]
+        }
+        << joined
+    }
+    if c0 == 40 { // $(cmd)
+        $depth := 1
+        $j := i + 1
+        $quote := 0
+        while j < src.len && depth > 0 {
+            ch := (*src)[j] & 255
+            if quote != 0 {
+                if ch == 92 && quote == 34 && j + 1 < src.len { j += 2 -> }
+                if ch == quote { quote = 0 }
+            } else {
+                if ch == 34 || ch == 39 { quote = ch }
+                else if ch == 40 { depth += 1 }
+                else if ch == 41 {
+                    depth -= 1
+                    if depth == 0 { <- }
+                }
+            }
+            j += 1
+        }
+        inner := (*src)[i + 1 : j]
+        *out_next = pcore.min_i(src.len, j + 1)
+        if env.recursion_depth >= 8 { << "" }
+        env.recursion_depth += 1
+        sub_res := env.eval_line(&inner, false)
+        env.recursion_depth -= 1
+        $sub_out := sub_res.output
+        while sub_out.len > 0 {
+            last_b := sub_out[sub_out.len - 1] & 255
+            if last_b == 10 || last_b == 13 {
+                sub_out = sub_out[0 : sub_out.len - 1]
+            } else {
+                <-
+            }
+        }
+        << sub_out
+    }
+    if c0 == 123 { // ${VAR} or ${VAR:-def} or ${VAR:=def} or ${VAR:+alt}
+        $j := i + 1
+        while j < src.len && ((*src)[j] & 255) != 125 {
+            j += 1
+        }
+        expr := (*src)[i + 1 : j]
+        *out_next = pcore.min_i(src.len, j + 1)
+        if expr == "#" { << str(env.pos_args.len) }
+        if expr == "?" { << str(env.last_exit) }
+        col_idx := pcore.index_of_byte(&expr, 58, 0)
+        if col_idx > 0 && col_idx + 1 < expr.len {
+            vname := expr[0:col_idx]
+            op := expr[col_idx + 1] & 255
+            rhs := expr[col_idx + 2 : expr.len]
+            cur_v := env.get_var(&vname)
+            if op == 45 { // :-
+                if cur_v.len > 0 { << cur_v }
+                << rhs
+            }
+            if op == 61 { // :=
+                if cur_v.len > 0 { << cur_v }
+                env.set_var(&vname, &rhs)
+                << rhs
+            }
+            if op == 43 { // :+
+                if cur_v.len > 0 { << rhs }
+                << ""
+            }
+        }
+        // ${#VAR} length
+        if pcore.starts_with(&expr, "#") && expr.len > 1 {
+            vn := expr[1:expr.len]
+            vv := env.get_var(&vn)
+            << str(vv.len)
+        }
+        << env.get_var(&expr)
+    }
+    if is_var_start(c0) {
+        $j := i + 1
+        while j < src.len && is_var_char((*src)[j] & 255) {
+            j += 1
+        }
+        vname := (*src)[i:j]
+        *out_next = j
+        << env.get_var(&vname)
+    }
+    *out_next = i
+    << "$"
+}
+
+pub fn tokenize_and_expand(env $&ShellEnv, line &string) []ShellToken {
+    $toks := []ShellToken{}
+    $cur := ""
+    $in_word := false
+    $was_quoted := false
+    $i := 0
+    n := line.len
+
+    while i < n {
+        c := (*line)[i] & 255
+        if c == 32 || c == 9 {
+            if in_word {
+                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
+                cur = ""
+                in_word = false
+                was_quoted = false
+            }
+            i += 1
+            ->
+        }
+        if !in_word && c == 35 && !is_hex6_color_at(line, i) { // '#' comment at word start (preserving #RRGGBB)
+            <-
+        }
+        // Redirection and control operators when unquoted
+        if c == 124 { // '|' or '||'
+            if in_word {
+                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
+                cur = ""
+                in_word = false
+                was_quoted = false
+            }
+            if i + 1 < n && ((*line)[i + 1] & 255) == 124 {
+                toks.push(ShellToken{kind: TOK_OR, text: "||", quoted: false})
+                i += 2
+            } else {
+                toks.push(ShellToken{kind: TOK_PIPE, text: "|", quoted: false})
+                i += 1
+            }
+            ->
+        }
+        if c == 38 && i + 1 < n && ((*line)[i + 1] & 255) == 38 { // '&&'
+            if in_word {
+                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
+                cur = ""
+                in_word = false
+                was_quoted = false
+            }
+            toks.push(ShellToken{kind: TOK_AND, text: "&&", quoted: false})
+            i += 2
+            ->
+        }
+        if c == 59 { // ';'
+            if in_word {
+                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
+                cur = ""
+                in_word = false
+                was_quoted = false
+            }
+            toks.push(ShellToken{kind: TOK_SEMI, text: ";", quoted: false})
+            i += 1
+            ->
+        }
+        // '2>' / '2>>' / '2>&1' when '2' starts a token
+        if !in_word && c == 50 && i + 1 < n && ((*line)[i + 1] & 255) == 62 {
+            if i + 3 < n && ((*line)[i + 2] & 255) == 38 && ((*line)[i + 3] & 255) == 49 {
+                toks.push(ShellToken{kind: TOK_REDIR_ERR_TO_OUT, text: "2>&1", quoted: false})
+                i += 4
+                ->
+            }
+            if i + 2 < n && ((*line)[i + 2] & 255) == 62 {
+                toks.push(ShellToken{kind: TOK_REDIR_ERR_APP, text: "2>>", quoted: false})
+                i += 3
+                ->
+            }
+            toks.push(ShellToken{kind: TOK_REDIR_ERR, text: "2>", quoted: false})
+            i += 2
+            ->
+        }
+        if c == 62 { // '>' or '>>'
+            if in_word {
+                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
+                cur = ""
+                in_word = false
+                was_quoted = false
+            }
+            if i + 1 < n && ((*line)[i + 1] & 255) == 62 {
+                toks.push(ShellToken{kind: TOK_REDIR_APP, text: ">>", quoted: false})
+                i += 2
+            } else {
+                toks.push(ShellToken{kind: TOK_REDIR_OUT, text: ">", quoted: false})
+                i += 1
+            }
+            ->
+        }
+        if c == 60 { // '<'
+            if in_word {
+                toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
+                cur = ""
+                in_word = false
+                was_quoted = false
+            }
+            toks.push(ShellToken{kind: TOK_REDIR_IN, text: "<", quoted: false})
+            i += 1
+            ->
+        }
+
+        // Tilde expansion at start of unquoted word
+        if !in_word && c == 126 {
+            next_ok := i + 1 >= n || ((*line)[i + 1] & 255) == 47 || ((*line)[i + 1] & 255) == 32 || ((*line)[i + 1] & 255) == 9
+            if next_ok {
+                home := env.get_var(&"HOME")
+                if home.len > 0 {
+                    cur = cur + home
+                    in_word = true
+                    i += 1
+                    ->
+                }
+            }
+        }
+
+        in_word = true
+        if c == 39 { // Single quote '...'
+            was_quoted = true
+            i += 1
+            while i < n && ((*line)[i] & 255) != 39 {
+                cur.push_byte((*line)[i] & 255)
+                i += 1
+            }
+            if i < n { i += 1 }
+            ->
+        }
+        if c == 34 { // Double quote "..."
+            was_quoted = true
+            i += 1
+            while i < n && ((*line)[i] & 255) != 34 {
+                qc := (*line)[i] & 255
+                if qc == 92 && i + 1 < n {
+                    nc := (*line)[i + 1] & 255
+                    if nc == 34 || nc == 92 || nc == 36 || nc == 96 {
+                        cur.push_byte(nc)
+                        i += 2
+                        ->
+                    }
+                }
+                if qc == 36 {
+                    $ni := i + 1
+                    cur = cur + expand_dollar_at(env, line, i, $&ni)
+                    i = ni
+                    ->
+                }
+                cur.push_byte(qc)
+                i += 1
+            }
+            if i < n { i += 1 }
+            ->
+        }
+        if c == 92 && i + 1 < n { // Backslash escape
+            was_quoted = true
+            cur.push_byte((*line)[i + 1] & 255)
+            i += 2
+            ->
+        }
+        if c == 36 {
+            $ni := i + 1
+            cur = cur + expand_dollar_at(env, line, i, $&ni)
+            i = ni
+            ->
+        }
+        cur.push_byte(c)
+        i += 1
+    }
+    if in_word {
+        toks.push(ShellToken{kind: TOK_WORD, text: cur, quoted: was_quoted})
+    }
+    << toks
+}
+
+fn empty_simple_cmd() SimpleCmd {
+    << SimpleCmd{
+        assign_keys: []string{},
+        assign_vals: []string{},
+        words: []string{},
+        word_quoted: []bool{},
+        redirs: []RedirSpec{}
+    }
+}
+
+fn clone_simple_cmd(src &SimpleCmd) SimpleCmd {
+    $ak := []string{}
+    for i in 0:src.assign_keys.len { ak.push(src.assign_keys[i] + "") }
+    $av := []string{}
+    for i in 0:src.assign_vals.len { av.push(src.assign_vals[i] + "") }
+    $ws := []string{}
+    for i in 0:src.words.len { ws.push(src.words[i] + "") }
+    $wq := []bool{}
+    for i in 0:src.word_quoted.len { wq.push(src.word_quoted[i]) }
+    $rd := []RedirSpec{}
+    for i in 0:src.redirs.len {
+        rd.push(RedirSpec{kind: src.redirs[i].kind, target: src.redirs[i].target + ""})
+    }
+    << SimpleCmd{assign_keys: ak, assign_vals: av, words: ws, word_quoted: wq, redirs: rd}
+}
+
+fn clone_stages(src &[]SimpleCmd) []SimpleCmd {
+    $out := []SimpleCmd{}
+    for i in 0:src.len {
+        out.push(clone_simple_cmd(&src[i]))
+    }
+    << out
+}
+
+pub fn parse_pipelines(toks &[]ShellToken) []PipelineAst {
+    $pipes := []PipelineAst{}
+    $cur_stages := []SimpleCmd{}
+    $cur_cmd := empty_simple_cmd()
+    $negated := false
+    $i := 0
+    while i < toks.len {
+        tk := toks[i]
+        if tk.kind == TOK_PIPE {
+            cur_stages.push(clone_simple_cmd(&cur_cmd))
+            cur_cmd = empty_simple_cmd()
+            i += 1
+            ->
+        }
+        if tk.kind == TOK_SEMI || tk.kind == TOK_AND || tk.kind == TOK_OR {
+            if cur_cmd.words.len > 0 || cur_cmd.assign_keys.len > 0 || cur_cmd.redirs.len > 0 || cur_stages.len > 0 {
+                cur_stages.push(clone_simple_cmd(&cur_cmd))
+                $op := CHAIN_SEQ
+                if tk.kind == TOK_AND { op = CHAIN_AND }
+                else if tk.kind == TOK_OR { op = CHAIN_OR }
+                pipes.push(PipelineAst{negated: negated, stages: clone_stages(&cur_stages), next_op: op})
+            }
+            cur_stages = []SimpleCmd{}
+            cur_cmd = empty_simple_cmd()
+            negated = false
+            i += 1
+            ->
+        }
+        if tk.kind == TOK_REDIR_ERR_TO_OUT {
+            cur_cmd.redirs.push(RedirSpec{kind: TOK_REDIR_ERR_TO_OUT, target: ""})
+            i += 1
+            ->
+        }
+        if tk.kind >= TOK_REDIR_IN && tk.kind <= TOK_REDIR_ERR_APP {
+            if i + 1 < toks.len && toks[i + 1].kind == TOK_WORD {
+                cur_cmd.redirs.push(RedirSpec{kind: tk.kind, target: toks[i + 1].text + ""})
+                i += 2
+            } else {
+                i += 1
+            }
+            ->
+        }
+        if tk.kind == TOK_WORD {
+            if cur_cmd.words.len == 0 && cur_stages.len == 0 && !tk.quoted && tk.text == "!" {
+                negated = !negated
+                i += 1
+                ->
+            }
+            if cur_cmd.words.len == 0 && !tk.quoted {
+                eq := pcore.index_of_byte(&tk.text, 61, 0)
+                if eq > 0 {
+                    lhs := tk.text[0:eq]
+                    if is_valid_ident(&lhs) {
+                        rhs := tk.text[eq + 1 : tk.text.len]
+                        cur_cmd.assign_keys.push(lhs)
+                        cur_cmd.assign_vals.push(rhs)
+                        i += 1
+                        ->
+                    }
+                }
+            }
+            cur_cmd.words.push(tk.text + "")
+            cur_cmd.word_quoted.push(tk.quoted)
+        }
+        i += 1
+    }
+    if cur_cmd.words.len > 0 || cur_cmd.assign_keys.len > 0 || cur_cmd.redirs.len > 0 || cur_stages.len > 0 {
+        cur_stages.push(clone_simple_cmd(&cur_cmd))
+        pipes.push(PipelineAst{negated: negated, stages: clone_stages(&cur_stages), next_op: CHAIN_END})
+    }
+    << pipes
+}
+
+fn is_stmt_delim_prev(cur &string) bool {
+    if cur.len == 0 { << true }
+    b := (*cur)[cur.len - 1] & 255
+    << b == 32 || b == 9 || b == 59 || b == 10
+}
+
+fn match_kw_at(s &string, pos int, kw string) bool {
+    if pos + kw.len > s.len { << false }
+    if (*s)[pos : pos + kw.len] != kw { << false }
+    end := pos + kw.len
+    if end == s.len { << true }
+    nb := (*s)[end] & 255
+    << nb == 32 || nb == 9 || nb == 59 || nb == 10
+}
+
+// Flatten multi-line or top-level `;`-delimited statements while respecting quotes, `{ ... }`, `( ... )`, and `if..fi` / `for..done`.
+pub fn split_top_statements(script &string) []string {
+    $stmts := []string{}
+    $cur := ""
+    $quote := 0
+    $brace_depth := 0
+    $paren_depth := 0
+    $cf_depth := 0
+    $i := 0
+    while i < script.len {
+        c := (*script)[i] & 255
+        if quote != 0 {
+            if c == 92 && quote == 34 && i + 1 < script.len {
+                cur.push_byte(c)
+                cur.push_byte((*script)[i + 1] & 255)
+                i += 2
+                ->
+            }
+            if c == quote { quote = 0 }
+            cur.push_byte(c)
+            i += 1
+            ->
+        }
+        if c == 34 || c == 39 {
+            quote = c
+            cur.push_byte(c)
+            i += 1
+            ->
+        }
+        if c == 35 && !is_hex6_color_at(script, i) && (cur.len == 0 || (cur[cur.len - 1] & 255) == 32 || (cur[cur.len - 1] & 255) == 9) {
+            while i < script.len && ((*script)[i] & 255) != 10 { i += 1 }
+            ->
+        }
+        if brace_depth == 0 && paren_depth == 0 && is_stmt_delim_prev(&cur) {
+            if match_kw_at(script, i, "if") || match_kw_at(script, i, "for") {
+                cf_depth += 1
+            } else if cf_depth > 0 && match_kw_at(script, i, "fi") {
+                cf_depth -= 1
+                cur = cur + "fi"
+                i += 2
+                ->
+            } else if cf_depth > 0 && match_kw_at(script, i, "done") {
+                cf_depth -= 1
+                cur = cur + "done"
+                i += 4
+                ->
+            }
+        }
+        if c == 123 { brace_depth += 1 }
+        else if c == 125 && brace_depth > 0 { brace_depth -= 1 }
+        else if c == 40 { paren_depth += 1 }
+        else if c == 41 && paren_depth > 0 { paren_depth -= 1 }
+
+        if (c == 10 || c == 59) && brace_depth == 0 && paren_depth == 0 && cf_depth == 0 {
+            t := strings.trim_space(&cur)
+            if t.len > 0 { stmts.push(t) }
+            cur = ""
+            i += 1
+            ->
+        }
+        cur.push_byte(c)
+        i += 1
+    }
+    t := strings.trim_space(&cur)
+    if t.len > 0 { stmts.push(t) }
+    << stmts
+}

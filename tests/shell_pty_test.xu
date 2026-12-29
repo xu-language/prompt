@@ -1,0 +1,300 @@
+@main
+
+pcore #prompt/core
+plat #prompt/platform
+pvt #prompt/vt
+ppty #prompt/pty
+psh #prompt/shell
+pcomp #prompt/comp
+pzle #prompt/zle
+prend #prompt/render
+papp #prompt/app
+#os
+
+fn byte_s(b int) string {
+    $s := ""
+    s.push_byte(b)
+    << s
+}
+
+struct TestSuite {
+    passed int
+    failed int
+}
+
+fn (s $&TestSuite) check(cond bool, msg string) {
+    if cond {
+        s.passed += 1
+    } else {
+        s.failed += 1
+        println("  [FAIL] " + msg)
+    }
+}
+
+fn test_phase2_native_posix_pty(s $&TestSuite) {
+    if xu_target_os() != plat.PLAT_MACOS && xu_target_os() != plat.PLAT_LINUX {
+        <<
+    }
+    args := ["-c", "printf 'PTY_ENV:%s:%s\\n' \"$TERM_PROGRAM\" \"$COLORTERM\""]
+    env_kv := []string{}
+    $pty := ppty.pty_open_command(101, "/bin/sh", &args, "/tmp", &env_kv, 80, 24, 640, 432)
+    s.check(pty.open && pty.backend == ppty.PTY_BACKEND_POSIX, "POSIX openpty spawned live /bin/sh session")
+    s.check(pty.os_fd >= 0 && pty.child_pid > 0, "POSIX master fd and child pid valid")
+
+    pty.resize(132, 43, 1056, 774)
+    s.check(pty.winsize.cols == 132 && pty.winsize.rows == 43 && pty.resize_epoch == 2, "TIOCSWINSZ resize updated winsize & epoch")
+
+    $term := pvt.terminal_new(132, 43, 64, "/tmp", "write-only")
+    $guard := 0
+    while guard < 150 && !pty.child_exited {
+        out := pty.take_master_output()
+        if out.len > 0 {
+            term.feed(&out)
+        }
+        if !pty.child_exited {
+            plat.platform_sleep_ms(10)
+        }
+        guard += 1
+    }
+    tail := pty.take_master_output()
+    if tail.len > 0 { term.feed(&tail) }
+    vis := term.grid.dump_visible_text()
+    s.check(pcore.index_of(&vis, "PTY_ENV:Prompt:truecolor", 0) >= 0, "POSIX PTY streamed child stdout into VT500 grid")
+    s.check(pty.child_exited && pty.exit_code == 0, "POSIX PTY reaped child process with exit_code 0")
+    pty.close()
+
+    // Bidirectional interactive write_master -> slave stdin -> master stdout round-trip
+    args2 := ["-c", "read line; printf 'FROM_SLAVE:%s\\n' \"$line\""]
+    $pty2 := ppty.pty_open_command(102, "/bin/sh", &args2, "/tmp", &env_kv, 80, 24, 640, 432)
+    _ := pty2.write_master(&"hello_openpty\n")
+    $acc2 := ""
+    $g2 := 0
+    while g2 < 150 && pcore.index_of(&acc2, "FROM_SLAVE:hello_openpty", 0) < 0 {
+        chunk := pty2.take_master_output()
+        if chunk.len > 0 { acc2 = acc2 + chunk }
+        else { plat.platform_sleep_ms(10) }
+        g2 += 1
+    }
+    s.check(pcore.index_of(&acc2, "FROM_SLAVE:hello_openpty", 0) >= 0, "POSIX PTY bidirectional master->slave->master round-trip")
+    pty2.close()
+}
+
+fn test_phase3_xush_language_engine(s $&TestSuite) {
+    tmp_dir := "/tmp/prompt_xush_suite_" + str(os.getpid())
+    $env := psh.shell_env_new("/tmp")
+    _ := env.eval_line(&("rm -rf " + tmp_dir + "; mkdir -p " + tmp_dir), false)
+    _ := env.eval_line(&("cd " + tmp_dir), false)
+    s.check(env.cwd == tmp_dir, "xush mkdir -p and cd entered sandbox directory")
+
+    // Multi-stage pipeline: printf | grep -i | wc -l
+    r_pipe := env.eval_line(&"printf 'alpha\\nbeta\\nALPHA\\ngamma\\n' | grep -i alpha | wc -l", false)
+    s.check(r_pipe.exit_code == 0 && r_pipe.output == "2\n", "3-stage pipeline printf | grep -i | wc -l == 2")
+
+    // Logical &&, ||, and ! negation
+    r_logic := env.eval_line(&"false && echo bad || echo good; ! false && echo neg_ok", false)
+    s.check(r_logic.output == "good\nneg_ok\n", "logical && / || short-circuit and ! pipeline negation")
+
+    // Parameter expansions: ${VAR:-def}, ${VAR:+alt}, ${#VAR}, command substitution $(...)
+    r_exp := env.eval_line(&"TAG=vt500; echo \"\${MISSING:-fallback}:\${TAG:+present}:\${#TAG}:\$(printf '%d' 42)\"", false)
+    s.check(r_exp.output == "fallback:present:5:42\n", "parameter expansion :- / :+ / #len and $(...) command substitution")
+
+    // File redirections >, >>, < and wildcard globbing *.txt
+    _ := env.eval_line(&"echo line1 > a.txt; echo line2 >> a.txt; echo other > b.txt", false)
+    r_redir := env.eval_line(&"wc -l < a.txt", false)
+    s.check(r_redir.output == "2\n", "output > / >> and input < file redirections")
+
+    r_glob := env.eval_line(&"ls *.txt", false)
+    s.check(pcore.index_of(&r_glob.output, "a.txt", 0) >= 0 && pcore.index_of(&r_glob.output, "b.txt", 0) >= 0, "wildcard *.txt globbing matched files")
+
+    // cp, mv, head, tail
+    _ := env.eval_line(&"cp a.txt copy.txt; mv copy.txt moved.txt", false)
+    r_tail := env.eval_line(&"tail -n 1 moved.txt", false)
+    s.check(r_tail.output == "line2\n", "cp, mv, and tail -n 1 builtins")
+
+    // Aliases and shell functions with positional $1, $2, $#
+    _ := env.eval_line(&"alias sayhi='echo hi_alias'; fn fmt_pair() { echo \"[\$1+\$2=#\$#]\"; }", false)
+    r_fn := env.eval_line(&"sayhi; fmt_pair left right", false)
+    s.check(r_fn.output == "hi_alias\n[left+right=#2]\n", "alias expansion and user function with $1 $2 $#")
+
+    // Control flow: if/then/else/fi with `[ ... ]` test & for/in/do/done loop
+    r_if := env.eval_line(&"if [ 9 -gt 4 -a -f a.txt ]; then echo yes_branch; else echo no_branch; fi", false)
+    s.check(r_if.output == "yes_branch\n", "if/then/else/fi with test [ 9 -gt 4 -a -f a.txt ]")
+
+    r_for := env.eval_line(&"for item in p t y; do printf '%s' \"\$item\"; done", false)
+    s.check(r_for.output == "pty", "for/in/do/done loop iteration")
+
+    // Directory stack pushd / popd / cd -
+    _ := env.eval_line(&"mkdir -p sub1; pushd sub1 > /dev/null", false)
+    in_sub := pcore.ends_with(&env.cwd, "/sub1")
+    _ := env.eval_line(&"popd > /dev/null", false)
+    s.check(in_sub && env.cwd == tmp_dir, "pushd and popd directory stack")
+
+    // Hosted external binary execution
+    if plat.platform_is_hosted() && xu_target_os() != plat.PLAT_WINDOWS {
+        r_ext := env.eval_line(&"/bin/echo external_ok_123", false)
+        s.check(r_ext.exit_code == 0 && r_ext.output == "external_ok_123\n", "hosted external executable /bin/echo invocation")
+    }
+
+    // Cleanup sandbox
+    _ := env.eval_line(&("cd /tmp; rm -rf " + tmp_dir), false)
+}
+
+fn test_phase4_completion_and_zle(s $&TestSuite) {
+    tmp_dir := "/tmp/prompt_comp_suite_" + str(os.getpid())
+    $env := psh.shell_env_new("/tmp")
+    _ := env.eval_line(&("rm -rf " + tmp_dir + "; mkdir -p " + tmp_dir + "/docs_dir; touch " + tmp_dir + "/note_file.txt"), false)
+    _ := env.eval_line(&("cd " + tmp_dir), false)
+
+    // Context-aware completion checks
+    c_ui_sub := pcomp.complete_line(&env, &"ui ", 3)
+    s.check(c_ui_sub.candidates.len >= 15, "`ui <TAB>` lists all UI customization subcommands")
+
+    c_theme := pcomp.complete_line(&env, &"ui theme no", 11)
+    s.check(c_theme.common_suffix == "rd ", "`ui theme no<TAB>` completes uniquely to `nord `")
+
+    c_git := pcomp.complete_line(&env, &"git st", 6)
+    s.check(c_git.candidates.len == 2 && c_git.candidates[0] == "stash" && c_git.candidates[1] == "status", "`git st<TAB>` completes stash & status")
+
+    c_var := pcomp.complete_line(&env, &"echo \$PROMPT_VER", 16)
+    s.check(c_var.common_suffix == "SION ", "`$PROMPT_VER<TAB>` completes $PROMPT_VERSION")
+
+    c_exp := pcomp.complete_line(&env, &"export PROMPT_VER", 17)
+    s.check(c_exp.common_suffix == "SION=", "`export PROMPT_VER<TAB>` appends `=` for variable assignment")
+
+    c_cd := pcomp.complete_line(&env, &"cd ", 3)
+    s.check(c_cd.candidates.len == 1 && c_cd.candidates[0] == "docs_dir/", "`cd <TAB>` filters strictly to directories")
+
+    c_cat := pcomp.complete_line(&env, &"cat no", 6)
+    s.check(c_cat.common_suffix == "te_file.txt ", "`cat no<TAB>` completes regular file path")
+
+    // Syntax highlighting checks
+    hl_ok := pzle.highlight_command_line(&env, &"grep -i 'pat' \$PWD | wc -l", &" --help", true)
+    s.check(pcore.index_of(&hl_ok, "16;185;129mgrep", 0) >= 0, "syntax highlighter paints valid command emerald")
+    s.check(pcore.index_of(&hl_ok, "2;38;2;100;116;139m --help", 0) >= 0, "syntax highlighter paints ghost autosuggestion dimmed")
+    hl_bad := pzle.highlight_command_line(&env, &"nonexistent_xyz_cmd", &"", true)
+    s.check(pcore.index_of(&hl_bad, "4;38;2;244;63;94mnonexistent_xyz_cmd", 0) >= 0, "syntax highlighter underlines unknown command in rose")
+
+    // ZLE interactive motions, ghost suggestion accept, kill/yank, prefix Up history & Ctrl+R search
+    $z := pzle.zle_new(tmp_dir + "")
+    z.history_path = "" // isolate unit test from user's real history file
+    z.history = ["echo alpha_one", "ui theme dracula", "printf 'search_target_99\\n'"]
+    z.hist_idx = z.history.len
+
+    e := pcore.esc()
+    // Type "ui th" -> ghost is "eme dracula"; press Alt+F (ESC f) for 1 word ("eme"), then Right (ESC[C) for rest
+    _ := z.feed_input(&"ui th")
+    _ := z.feed_input(&(e + "f"))
+    s.check(z.line == "ui theme", "Alt+F accepted next word from ghost autosuggestion")
+    _ := z.feed_input(&(e + "[C"))
+    s.check(z.line == "ui theme dracula", "Right arrow at EOL accepted full ghost autosuggestion")
+
+    // Clear with Ctrl+U (21), test Ctrl+W (23) word kill + Ctrl+A (1) + Ctrl+Y (25) yank
+    ctrl_a := byte_s(1)
+    ctrl_e := byte_s(5)
+    ctrl_r := byte_s(18)
+    ctrl_u := byte_s(21)
+    ctrl_w := byte_s(23)
+    ctrl_y := byte_s(25)
+    _ := z.feed_input(&(ctrl_u + "hello world"))
+    _ := z.feed_input(&ctrl_w) // Ctrl+W kills "world"
+    s.check(z.line == "hello " && z.kill_buf == "world", "Ctrl+W killed trailing word into kill_buf")
+    _ := z.feed_input(&(ctrl_a + ctrl_y + " ")) // Ctrl+A (home) + Ctrl+Y (yank "world") + space
+    s.check(z.line == "world hello ", "Ctrl+A + Ctrl+Y yanked killed word at beginning of line")
+
+    // Prefix-filtered Up arrow: type "ec" then Up (ESC[A) -> skips other entries and matches "echo alpha_one"
+    _ := z.feed_input(&(ctrl_e + ctrl_u + "ec"))
+    _ := z.feed_input(&(e + "[A"))
+    s.check(z.line == "echo alpha_one", "Up arrow filtered history by typed prefix 'ec'")
+
+    // Ctrl+R reverse incremental search for "target_99" then Enter
+    _ := z.feed_input(&(ctrl_e + ctrl_u + ctrl_r + "target_99\r"))
+    s.check(z.history[z.history.len - 1] == "printf 'search_target_99\\n'", "Ctrl+R reverse search matched and executed target command")
+
+    _ := env.eval_line(&("cd /tmp; rm -rf " + tmp_dir), false)
+}
+
+fn test_phase5_workspace_ux_palette_and_selection(s $&TestSuite) {
+    $fonts := prend.font_context_new(14, false)
+    $app := papp.app_new(1024, 640, pcore.config_default(), "/tmp")
+    $raster := plat.sw_raster_new(1024, 640)
+
+    // Split into 2 panes and render so dividers & bounds are populated
+    _ := app.split_active_pane(true)
+    app.render($&raster, $&fonts)
+    s.check(app.panes.len == 2 && app.dividers.len == 1, "vertical split populated 2 panes and 1 draggable divider")
+
+    // Drag split divider from 50% toward ~68%
+    dv := app.dividers[0]
+    _ := app.handle_pointer_down_ex(dv.x + 1, dv.y + 20, 1, 0, fonts.cell_w, fonts.cell_h)
+    target_x := dv.parent_x + (dv.parent_w * 68) / 100
+    _ := app.handle_pointer_move(target_x, dv.y + 20, 1, 0, fonts.cell_w, fonts.cell_h)
+    _ := app.handle_pointer_up(target_x, dv.y + 20, 1, 0, fonts.cell_w, fonts.cell_h)
+    root_ratio := app.tabs[0].nodes[app.tabs[0].root_idx].ratio_permille
+    s.check(root_ratio >= 640 && root_ratio <= 720, "dragging split divider updated SplitNode ratio_permille")
+
+    // Toggle Pane Zoom (Cmd+Shift+Enter)
+    app.toggle_pane_zoom()
+    s.check(app.visible_tab_pane_ids(0).len == 1, "Pane Zoom maximized active split pane")
+    app.toggle_pane_zoom()
+    s.check(app.visible_tab_pane_ids(0).len == 2, "toggling Pane Zoom again restored both split panes")
+
+    // Broadcast Input across all panes in active tab
+    app.broadcast_input = true
+    _ := app.handle_text_input(&"echo BCAST_SYNC_OK\r")
+    p0_txt := app.panes[0].term.grid.dump_visible_text()
+    p1_txt := app.panes[1].term.grid.dump_visible_text()
+    s.check(pcore.index_of(&p0_txt, "BCAST_SYNC_OK", 0) >= 0 && pcore.index_of(&p1_txt, "BCAST_SYNC_OK", 0) >= 0, "Broadcast Input executed command across both split panes simultaneously")
+    app.broadcast_input = false
+
+    // Double-click word selection & OSC 8 Cmd+Click hyperlink extraction
+    e := pcore.esc()
+    b := pcore.bel()
+    app.panes[0].term.feed(&("\r\nSELECT_TOKEN_42 " + e + "]8;;file:///docs/readme.md" + b + "README_LINK" + e + "]8;;" + b + "\r\n"))
+    target_abs := app.panes[0].term.grid.viewport_abs_start() + app.panes[0].term.grid.cur_row - 1
+    ok_word := app.panes[0].select_word_at(target_abs, 3)
+    s.check(ok_word && app.panes[0].selected_text() == "SELECT_TOKEN_42", "double-click word selection extracted exact identifier")
+
+    style := prend.pane_style_from_config(&app.cfg, true)
+    vis_row := app.panes[0].term.grid.cur_row - 1
+    gx0 := app.panes[0].x + prend.pane_left_inset(&style)
+    gy0 := app.panes[0].y + pcore.max_i(2, style.pad_y)
+    link_px := gx0 + 18 * fonts.cell_w + 2
+    link_py := gy0 + vis_row * fonts.cell_h + 2
+    $clicked_uri := ""
+    _ := app.panes[0].handle_mouse_down(link_px, link_py, 1, pcore.MOD_CMD, 1, fonts.cell_w, fonts.cell_h, &style, $&clicked_uri)
+    s.check(clicked_uri == "file:///docs/readme.md", "Cmd+Click on OSC 8 cell extracted hyperlink URI")
+
+    // Live `ui` OSC 1337 kv customization + OSC 777 notification Toast
+    pi := app.active_pane_index()
+    _ := app.panes[pi].run_command_line("ui tabbar bottom; ui accent #38BDF8; notify BuildReady AllChecksGreen")
+    _ := app.tick()
+    s.check(app.cfg.tab_bar_mode == pcore.TABBAR_BOTTOM && app.theme.accent_rgb == 0x38BDF8, "`ui tabbar bottom` & `ui accent #38BDF8` updated live config/theme")
+    s.check(app.toast_title == "BuildReady" && app.toast_body == "AllChecksGreen" && app.toast_ticks > 0, "`notify` triggered live OSC 777 Toast banner")
+
+    // Fuzzy Command Palette filtering, execution & modal rendering
+    zen_hits := papp.filter_palette_actions(&"zen")
+    s.check(zen_hits.len >= 1 && zen_hits[0].id == "chrome:zen", "Fuzzy Command Palette matched 'zen' -> chrome:zen")
+    papp.execute_palette_action($&app, &"theme:gruvbox-dark")
+    s.check(app.cfg.theme_name == "gruvbox-dark", "Command Palette action switched theme to gruvbox-dark")
+
+    app.palette_open = true
+    app.palette_query = "split"
+    app.render($&raster, $&fonts)
+    app.palette_open = false
+
+    // Close active split pane -> collapses split tree back to 1 pane in tab
+    _ := app.close_active_pane_or_tab()
+    s.check(app.all_tab_pane_ids(0).len == 1 && !app.request_exit, "close_active_pane_or_tab collapsed binary split tree to remaining sibling")
+}
+
+fn main() {
+    $suite := TestSuite{passed: 0, failed: 0}
+    test_phase2_native_posix_pty($&suite)
+    test_phase3_xush_language_engine($&suite)
+    test_phase4_completion_and_zle($&suite)
+    test_phase5_workspace_ux_palette_and_selection($&suite)
+    println("PASS: shell_pty_test.xu completed (" + str(suite.passed) + " passed, " + str(suite.failed) + " failed)")
+    if suite.failed > 0 {
+        <<< 1
+    }
+}

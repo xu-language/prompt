@@ -1,0 +1,185 @@
+@prompt/shell
+
+pcore #prompt/core
+
+pub fn glob_has_meta(word &string) bool {
+    for i in 0:word.len {
+        c := (*word)[i] & 255
+        if c == 42 || c == 63 || c == 91 { << true } // '*', '?', '['
+    }
+    << false
+}
+
+fn match_char_class(pat &string, pi_in int, ch int, next_pi $&int) bool {
+    $pi := pi_in
+    $invert := false
+    if pi < pat.len && (((*pat)[pi] & 255) == 33 || ((*pat)[pi] & 255) == 94) {
+        invert = true
+        pi += 1
+    }
+    $matched := false
+    $closed := false
+    while pi < pat.len {
+        c := (*pat)[pi] & 255
+        if c == 93 { // ']'
+            closed = true
+            pi += 1
+            <-
+        }
+        if pi + 2 < pat.len && ((*pat)[pi + 1] & 255) == 45 && ((*pat)[pi + 2] & 255) != 93 {
+            hi := (*pat)[pi + 2] & 255
+            if ch >= c && ch <= hi { matched = true }
+            pi += 3
+        } else {
+            if ch == c { matched = true }
+            pi += 1
+        }
+    }
+    if !closed { << false }
+    *next_pi = pi
+    if invert { << !matched }
+    << matched
+}
+
+pub fn glob_match(pat &string, text &string) bool {
+    $pi := 0
+    $ti := 0
+    $star_pi := -1
+    $star_ti := 0
+    while ti < text.len {
+        if pi < pat.len {
+            pc := (*pat)[pi] & 255
+            tc := (*text)[ti] & 255
+            if pc == 42 {
+                star_pi = pi
+                star_ti = ti
+                pi += 1
+                ->
+            }
+            if pc == 63 {
+                pi += 1
+                ti += 1
+                ->
+            }
+            if pc == 91 {
+                $npi := pi + 1
+                if match_char_class(pat, pi + 1, tc, $&npi) {
+                    pi = npi
+                    ti += 1
+                    ->
+                }
+            } else if pc == tc {
+                pi += 1
+                ti += 1
+                ->
+            }
+        }
+        if star_pi >= 0 {
+            pi = star_pi + 1
+            star_ti += 1
+            ti = star_ti
+            ->
+        }
+        << false
+    }
+    while pi < pat.len && ((*pat)[pi] & 255) == 42 {
+        pi += 1
+    }
+    << pi == pat.len
+}
+
+fn str_gt(a &string, b &string) bool {
+    lim := pcore.min_i(a.len, b.len)
+    for i in 0:lim {
+        ca := (*a)[i] & 255
+        cb := (*b)[i] & 255
+        if ca != cb { << ca > cb }
+    }
+    << a.len > b.len
+}
+
+pub fn sort_strings_inplace(arr $&[]string) {
+    n := arr.len
+    if n <= 1 { << }
+    $i := 1
+    while i < n {
+        key := arr[i] + ""
+        $j := i - 1
+        while j >= 0 && str_gt(&arr[j], &key) {
+            arr[j + 1] = arr[j] + ""
+            j -= 1
+        }
+        arr[j + 1] = key
+        i += 1
+    }
+}
+
+pub fn normalize_dir_path(cwd &string, target &string) string {
+    $raw := *target + ""
+    if !pcore.starts_with(&raw, "/") {
+        if *cwd == "/" { raw = "/" + raw }
+        else { raw = *cwd + "/" + raw }
+    }
+    $segs := []string{}
+    $start := 0
+    while start <= raw.len {
+        $end := start
+        while end < raw.len && (raw[end] & 255) != 47 {
+            end += 1
+        }
+        seg := raw[start:end]
+        if seg == ".." {
+            if segs.len > 0 { segs = segs[0 : segs.len - 1] }
+        } else if seg.len > 0 && seg != "." {
+            segs.push(seg)
+        }
+        start = end + 1
+    }
+    if segs.len == 0 { << "/" }
+    $out := ""
+    for i in 0:segs.len {
+        out = out + "/" + segs[i]
+    }
+    << out
+}
+
+pub fn expand_glob_word(cwd &string, word &string) []string {
+    if !glob_has_meta(word) {
+        << [*word + ""]
+    }
+    $last_slash := -1
+    for i in 0:word.len {
+        if ((*word)[i] & 255) == 47 { last_slash = i }
+    }
+    $dir_prefix := ""
+    $search_dir := *cwd + ""
+    $pat := *word + ""
+    if last_slash == 0 {
+        dir_prefix = "/"
+        search_dir = "/"
+        pat = (*word)[1 : word.len]
+    } else if last_slash > 0 {
+        raw_dir := (*word)[0:last_slash]
+        dir_prefix = raw_dir + "/"
+        search_dir = normalize_dir_path(cwd, &raw_dir)
+        pat = (*word)[last_slash + 1 : word.len]
+    }
+    if glob_has_meta(&dir_prefix) || pat.len == 0 {
+        << [*word + ""]
+    }
+    items := shell_fs_list_dir(&search_dir)
+    want_dot := (pat[0] & 255) == 46
+    $matches := []string{}
+    for i in 0:items.len {
+        nm := items[i].name + ""
+        if !want_dot && pcore.starts_with(&nm, ".") { -> }
+        if glob_match(&pat, &nm) {
+            matches.push(dir_prefix + nm)
+        }
+    }
+    if matches.len == 0 {
+        << [*word + ""]
+    }
+    sort_strings_inplace($&matches)
+    << matches
+}

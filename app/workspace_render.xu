@@ -1,0 +1,242 @@
+@prompt/app
+
+pcore #prompt/core
+pi18n #prompt/i18n
+plat #prompt/platform
+prend #prompt/render
+
+fn collect_split_rects_and_dividers(
+    nodes &[]SplitNode,
+    idx int,
+    x int,
+    y int,
+    w int,
+    h int,
+    gap int,
+    out_rects $&[]LeafRect,
+    out_divs $&[]DividerHit
+) {
+    if idx < 0 || idx >= nodes.len { << }
+    nd := nodes[idx]
+    if nd.is_leaf {
+        out_rects.push(LeafRect{pane_id: nd.pane_id, x: x, y: y, w: w, h: h})
+        <<
+    }
+    hit_pad := pcore.max_i(6, gap + 4)
+    if nd.vertical {
+        w1 := pcore.max_i(80, ((w - gap) * nd.ratio_permille) / 1000)
+        w2 := pcore.max_i(80, w - gap - w1)
+        out_divs.push(DividerHit{
+            node_idx: idx,
+            vertical: true,
+            x: x + w1 - (hit_pad - gap) / 2,
+            y: y,
+            w: hit_pad,
+            h: h,
+            parent_x: x,
+            parent_y: y,
+            parent_w: w,
+            parent_h: h
+        })
+        collect_split_rects_and_dividers(nodes, nd.left_idx, x, y, w1, h, gap, out_rects, out_divs)
+        collect_split_rects_and_dividers(nodes, nd.right_idx, x + w1 + gap, y, w2, h, gap, out_rects, out_divs)
+    } else {
+        h1 := pcore.max_i(60, ((h - gap) * nd.ratio_permille) / 1000)
+        h2 := pcore.max_i(60, h - gap - h1)
+        out_divs.push(DividerHit{
+            node_idx: idx,
+            vertical: false,
+            x: x,
+            y: y + h1 - (hit_pad - gap) / 2,
+            w: w,
+            h: hit_pad,
+            parent_x: x,
+            parent_y: y,
+            parent_w: w,
+            parent_h: h
+        })
+        collect_split_rects_and_dividers(nodes, nd.left_idx, x, y, w, h1, gap, out_rects, out_divs)
+        collect_split_rects_and_dividers(nodes, nd.right_idx, x, y + h1 + gap, w, h2, gap, out_rects, out_divs)
+    }
+}
+
+pub fn (a $&PromptApp) layout(w int, h int, fonts &prend.FontContext) {
+    a.width = pcore.clamp_i(w, 480, 8192)
+    a.height = pcore.clamp_i(h, 320, 8192)
+    a.dividers = []DividerHit{}
+    if a.tabs.len == 0 { << }
+    top_y := a.chrome_top_height()
+    bot_h := a.chrome_bottom_height()
+    body_h := pcore.max_i(80, a.height - top_y - bot_h)
+    ti := a.active_tab
+    zpid := a.tabs[ti].zoomed_pane_id
+    cw := fonts.cell_w
+    ch := fonts.cell_h
+
+    if zpid > 0 && a.find_pane_index(zpid) >= 0 {
+        zpi := a.find_pane_index(zpid)
+        zstyle := prend.pane_style_from_config(&a.cfg, false)
+        a.panes[zpi].set_bounds(0, top_y, a.width, body_h, cw, ch, &zstyle)
+        <<
+    }
+
+    root_i := a.tabs[ti].root_idx
+    gap := pcore.clamp_i(a.cfg.pane_gap, 0, 12)
+    $rects := []LeafRect{}
+    $divs := []DividerHit{}
+    collect_split_rects_and_dividers(&a.tabs[ti].nodes, root_i, 0, top_y, a.width, body_h, gap, $&rects, $&divs)
+    a.dividers = divs
+    style := prend.pane_style_from_config(&a.cfg, rects.len > 1)
+    for i in 0:rects.len {
+        rc := rects[i]
+        pi := a.find_pane_index(rc.pane_id)
+        if pi >= 0 {
+            a.panes[pi].set_bounds(rc.x, rc.y, rc.w, rc.h, cw, ch, &style)
+        }
+    }
+}
+
+fn (a &PromptApp) render_tab_strip(raster $&plat.SwRaster, fonts $&prend.FontContext, tb_y int, start_x int, tab_w int, bar_h int) {
+    for ti in 0:a.tabs.len {
+        tx0 := start_x + ti * tab_w
+        if tx0 + tab_w > a.width - 242 && start_x > 20 { <- }
+        is_act := ti == a.active_tab
+        tbg := pcore.sel_i(is_act, a.theme.canvas_bg, a.theme.elevated_bg)
+        raster.fill_rect(tx0, tb_y + 4, tab_w - 4, bar_h - 6, tbg)
+        if is_act {
+            raster.fill_rect(tx0, tb_y + 4, tab_w - 4, 2, a.theme.accent_rgb)
+        }
+        pane_ids := a.all_tab_pane_ids(ti)
+        $tlbl := a.tabs[ti].title + ""
+        if pane_ids.len > 1 { tlbl = tlbl + " [" + str(pane_ids.len) + "]" }
+        if a.tabs[ti].zoomed_pane_id > 0 { tlbl = tlbl + " [Z]" }
+        tcol := pcore.sel_i(is_act, a.theme.fg_rgb, a.theme.muted_rgb)
+        _ := fonts.draw_ui_text(raster, tx0 + 10, tb_y + (bar_h - 14) / 2, 12.0, tcol, 255, is_act, &tlbl, tx0 + 4, tb_y + 2, tx0 + tab_w - 8, tb_y + bar_h)
+    }
+    plus_x := start_x + a.tabs.len * tab_w
+    if plus_x + 28 < a.width - pcore.sel_i(start_x > 20, 238, 8) {
+        raster.fill_rect(plus_x, tb_y + 5, 26, bar_h - 10, a.theme.elevated_bg)
+        plus_s := "+"
+        _ := fonts.draw_ui_text(raster, plus_x + 9, tb_y + (bar_h - 15) / 2, 13.0, a.theme.muted_rgb, 240, true, &plus_s, plus_x, tb_y + 2, plus_x + 26, tb_y + bar_h)
+    }
+}
+
+pub fn (a $&PromptApp) render(raster $&plat.SwRaster, fonts $&prend.FontContext) {
+    a.sync_osc_ui_requests()
+    if fonts.apply_typography(a.cfg.font_size, a.cfg.line_height_pct, a.cfg.cell_width_pct) {
+        a.needs_full_redraw = true
+    }
+    raster.ensure_size(a.width, a.height)
+    a.layout(a.width, a.height, fonts)
+    full := a.needs_full_redraw || a.prefs_open || a.palette_open || a.toast_ticks > 0
+
+    if full {
+        raster.fill_rect(0, 0, a.width, a.height, a.theme.surface_bg)
+    }
+
+    if full && a.cfg.chrome_style != pcore.CHROME_ZEN {
+        raster.fill_rect(0, 0, a.width, pcore.TITLEBAR_H, a.theme.elevated_bg)
+        raster.fill_rect(0, pcore.TITLEBAR_H - 1, a.width, 1, a.theme.border_rgb)
+        if plat.platform_has_left_controls() {
+            raster.fill_rect(16, 13, 12, 12, pcore.XU_BRAND_500)
+            raster.fill_rect(34, 13, 12, 12, pcore.XU_AMBER)
+            raster.fill_rect(52, 13, 12, 12, pcore.XU_SUCCESS)
+        }
+        if a.cfg.chrome_style == pcore.CHROME_COMPACT {
+            a.render_tab_strip(raster, fonts, 0, 84, 124, pcore.TITLEBAR_H)
+        } else {
+            pi := a.active_pane_index()
+            $win_title := pi18n.tr(a.locale, "app_title")
+            if pi >= 0 && a.panes[pi].term.osc.window_title.len > 0 {
+                win_title = a.panes[pi].term.osc.window_title + ""
+            }
+            tw := fonts.ui_text_width(13.0, &win_title)
+            tx := pcore.max_i(86, (a.width - tw) / 2)
+            _ := fonts.draw_ui_text(raster, tx, 10, 13.0, a.theme.fg_rgb, 255, true, &win_title, 80, 2, a.width - 242, pcore.TITLEBAR_H - 2)
+        }
+
+        btn_labels := [">", "|", "-", "?", "T", "*"]
+        btn_xs := [a.width - 232, a.width - 194, a.width - 156, a.width - 118, a.width - 80, a.width - 42]
+        for bi in 0:6 {
+            bx := btn_xs[bi]
+            is_hi := (bi == 0 && a.palette_open) || (bi == 5 && a.prefs_open) || (bi == 3 && a.search_open)
+            bg := pcore.sel_i(is_hi, a.theme.accent_rgb, a.theme.surface_bg)
+            fg := pcore.sel_i(is_hi, 0xFFFFFF, a.theme.fg_rgb)
+            raster.fill_rect(bx, 7, 32, 24, bg)
+            raster.draw_border(bx, 7, 32, 24, a.theme.border_rgb)
+            lbl := btn_labels[bi]
+            _ := fonts.draw_ui_text(raster, bx + 11, 11, 12.0, fg, 240, true, &lbl, bx, 7, bx + 32, 31)
+        }
+
+        if a.is_tabbar_visible() {
+            tb_y := pcore.sel_i(a.cfg.tab_bar_mode == pcore.TABBAR_BOTTOM,
+                                a.height - pcore.sel_i(a.is_statusbar_visible(), pcore.STATUSBAR_H, 0) - pcore.TABBAR_H,
+                                pcore.TITLEBAR_H)
+            raster.fill_rect(0, tb_y, a.width, pcore.TABBAR_H, a.theme.surface_bg)
+            raster.fill_rect(0, tb_y + pcore.TABBAR_H - 1, a.width, 1, a.theme.border_rgb)
+            a.render_tab_strip(raster, fonts, tb_y, 8, 148, pcore.TABBAR_H)
+        }
+    }
+
+    if a.tabs.len > 0 {
+        ti := a.active_tab
+        ids := a.visible_tab_pane_ids(ti)
+        style := prend.pane_style_from_config(&a.cfg, ids.len > 1)
+        th_snap := pcore.theme_clone(&a.theme)
+        cphase := a.cursor_phase_on
+        for i in 0:ids.len {
+            pi := a.find_pane_index(ids[i])
+            if pi >= 0 {
+                a.panes[pi].render(raster, fonts, &th_snap, &style, cphase, full)
+            }
+        }
+    }
+
+    if a.search_open {
+        sw := pcore.min_i(420, a.width - 40)
+        sx := a.width - sw - 20
+        sy := a.chrome_top_height() + 8
+        raster.fill_rect(sx, sy, sw, 32, a.theme.elevated_bg)
+        raster.draw_border(sx, sy, sw, 32, pcore.XU_SKY)
+        $disp := a.search_query + ""
+        if disp.len == 0 { disp = pi18n.tr(a.locale, "search_hint") }
+        else { disp = "Find: " + disp + "  (" + str(a.search_hits.len) + ")" }
+        col := pcore.sel_i(a.search_query.len > 0, a.theme.fg_rgb, a.theme.muted_rgb)
+        _ := fonts.draw_ui_text(raster, sx + 10, sy + 8, 12.0, col, 255, false, &disp, sx + 4, sy + 2, sx + sw - 6, sy + 30)
+    }
+
+    render_toast_banner(raster, fonts, a)
+    if a.prefs_open {
+        render_prefs_drawer(raster, fonts, a)
+    }
+    if a.palette_open {
+        render_command_palette(raster, fonts, a)
+    }
+
+    if a.is_statusbar_visible() {
+        sb_y := a.height - pcore.STATUSBAR_H
+        raster.fill_rect(0, sb_y, a.width, pcore.STATUSBAR_H, a.theme.elevated_bg)
+        raster.fill_rect(0, sb_y, a.width, 1, a.theme.border_rgb)
+        dot_col := pcore.sel_i(a.broadcast_input, pcore.XU_AMBER, a.theme.accent_rgb)
+        raster.fill_rect(12, sb_y + 9, 8, 8, dot_col)
+        pi := a.active_pane_index()
+        if pi >= 0 {
+            tv := &a.panes[pi]
+            scr_lbl := pcore.sel_s(tv.term.grid.using_alt, pi18n.tr(a.locale, "alt_screen"), pi18n.tr(a.locale, "primary_screen"))
+            $badges := ""
+            if a.broadcast_input { badges = badges + " · [" + pi18n.tr(a.locale, "broadcast_on") + "]" }
+            if a.tabs.len > 0 && a.tabs[a.active_tab].zoomed_pane_id > 0 {
+                badges = badges + " · [" + pi18n.tr(a.locale, "zoomed_on") + "]"
+            }
+            left_s := scr_lbl + badges + "  ·  " + str(tv.term.grid.cols) + "x" + str(tv.term.grid.rows) + "  ·  " + a.theme.label + " (" + pcore.chrome_style_name(a.cfg.chrome_style) + ")  ·  " + tv.term.osc.cwd
+            _ := fonts.draw_ui_text(raster, 28, sb_y + 5, 11.5, a.theme.muted_rgb, 245, false, &left_s, 24, sb_y + 1, a.width - 280, a.height)
+
+            caps := plat.platform_caps()
+            right_s := pi18n.tr(a.locale, "marks_label") + "=" + str(tv.term.osc.marks.len) + "  ·  " + str(a.cfg.font_size) + "px  ·  gpu=" + caps.gpu_backend + "  ·  v" + pcore.PROMPT_VERSION
+            rw := fonts.ui_text_width(11.5, &right_s)
+            _ := fonts.draw_ui_text(raster, a.width - rw - 14, sb_y + 5, 11.5, a.theme.muted_rgb, 240, false, &right_s, a.width - rw - 24, sb_y + 1, a.width - 6, a.height)
+        }
+    }
+
+    a.needs_full_redraw = false
+}
