@@ -7,12 +7,18 @@ pcore #prompt/core
 
 const KEY_WIN_PTY = "prompt.pty.win_slots"
 const MAX_WIN_SLOTS = 32
-const SLOT_BYTES = 32
+const SLOT_BYTES = 48
 const STILL_ACTIVE = 259
+
+const EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+const CREATE_NO_WINDOW = 0x08000000
+const STARTF_USESTDHANDLES = 0x00000100
+const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
 
 extern "C" link "kernel32" {
     fn c_create_pipe(h_read c_ptr, h_write c_ptr, sec c_ptr, size u32) c_int = "CreatePipe"
     fn c_set_handle_info(h c_ptr, mask u32, flags u32) c_int = "SetHandleInformation"
+    fn c_set_env_var_a(name c_ptr, val c_ptr) c_int = "SetEnvironmentVariableA"
     fn c_create_process_a(
         app c_ptr,
         cmdline c_ptr,
@@ -25,6 +31,20 @@ extern "C" link "kernel32" {
         startup c_ptr,
         proc_info c_ptr
     ) c_int = "CreateProcessA"
+    fn c_create_pseudo_console(size u32, h_in c_ptr, h_out c_ptr, flags u32, phpc c_ptr) i32 = "CreatePseudoConsole"
+    fn c_resize_pseudo_console(hpc c_ptr, size u32) i32 = "ResizePseudoConsole"
+    fn c_close_pseudo_console(hpc c_ptr) = "ClosePseudoConsole"
+    fn c_init_proc_thread_attr_list(list c_ptr, count u32, flags u32, size_ptr c_ptr) c_int = "InitializeProcThreadAttributeList"
+    fn c_update_proc_thread_attr(
+        list c_ptr,
+        flags u32,
+        attr c_size,
+        val c_ptr,
+        cb_size c_size,
+        prev c_ptr,
+        ret_sz c_ptr
+    ) c_int = "UpdateProcThreadAttribute"
+    fn c_delete_proc_thread_attr_list(list c_ptr) = "DeleteProcThreadAttributeList"
     fn c_peek_named_pipe(
         h c_ptr,
         buf c_ptr,
@@ -40,14 +60,151 @@ extern "C" link "kernel32" {
     fn c_close_handle(h c_ptr) c_int = "CloseHandle"
 }
 
+fn win_file_exists(path string) bool {
+    _ := os.stat_ex(path) >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
 pub fn native_default_shell() string {
+    sys_root := os.getenv("SystemRoot")
+    if sys_root.len > 0 {
+        ps := sys_root + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        if win_file_exists(ps + "") { << ps }
+    }
     cs := os.getenv("COMSPEC")
     if cs.len > 0 { << cs }
-    << "cmd.exe"
+    << "powershell.exe"
+}
+
+fn pack_conpty_coord(cols int, rows int) u32 {
+    cx := pcore.clamp_i(cols, 4, 512) & 0xFFFF
+    cy := pcore.clamp_i(rows, 2, 256) & 0xFFFF
+    << u32(cx | (cy << 16))
 }
 
 unsafe fn win_slots_base() c_ptr {
     << ffi.process_slot_get_or_alloc(&KEY_WIN_PTY, MAX_WIN_SLOTS * SLOT_BYTES)
+}
+
+unsafe fn win_has_conpty_api() bool {
+    << !ffi.is_null(ffi.dlsym_default(&"CreatePseudoConsole")) &&
+       !ffi.is_null(ffi.dlsym_default(&"InitializeProcThreadAttributeList")) &&
+       !ffi.is_null(ffi.dlsym_default(&"UpdateProcThreadAttribute"))
+}
+
+unsafe fn win_set_env_kv(k string, v string) {
+    ck := ffi.cstring(&k)
+    cv := ffi.cstring(&v)
+    if !ffi.is_null(ck) && !ffi.is_null(cv) {
+        _ := c_set_env_var_a(ck, cv)
+    }
+    if !ffi.is_null(ck) { ffi.free(ck) }
+    if !ffi.is_null(cv) { ffi.free(cv) }
+}
+
+unsafe fn win_apply_term_env(env_kv &[]string) {
+    win_set_env_kv("TERM", "xterm-256color")
+    win_set_env_kv("COLORTERM", "truecolor")
+    win_set_env_kv("TERM_PROGRAM", "Prompt")
+    win_set_env_kv("TERM_PROGRAM_VERSION", pcore.PROMPT_VERSION)
+    for i in 0:env_kv.len {
+        kv := env_kv[i]
+        eq := pcore.index_of_byte(&kv, 61, 0)
+        if eq > 0 {
+            win_set_env_kv(kv[0:eq], kv[eq + 1 : kv.len])
+        }
+    }
+}
+
+unsafe fn spawn_via_conpty(
+    c_cmd c_ptr,
+    c_cwd c_ptr,
+    in_r c_ptr,
+    out_w c_ptr,
+    cols int,
+    rows int,
+    out_hpc $&c_ptr,
+    out_proc $&c_ptr,
+    out_pid $&int
+) bool {
+    *out_hpc = ffi.null()
+    *out_proc = ffi.null()
+    *out_pid = -1
+    if !win_has_conpty_api() { << false }
+
+    hpc_box := ffi.calloc(8)
+    if ffi.is_null(hpc_box) { << false }
+    hr := int(c_create_pseudo_console(pack_conpty_coord(cols, rows), in_r, out_w, u32(0), hpc_box))
+    hpc := ffi.read_ptr(hpc_box, 0)
+    ffi.free(hpc_box)
+    if hr != 0 || ffi.is_null(hpc) {
+        << false
+    }
+
+    $attr_sz := u64(0)
+    sz_ptr := (($&attr_sz) as *raw u64) as c_ptr
+    _ := c_init_proc_thread_attr_list(ffi.null(), u32(1), u32(0), sz_ptr)
+    if int(attr_sz) <= 0 {
+        c_close_pseudo_console(hpc)
+        << false
+    }
+    attr_list := ffi.calloc(int(attr_sz))
+    if ffi.is_null(attr_list) {
+        c_close_pseudo_console(hpc)
+        << false
+    }
+    if int(c_init_proc_thread_attr_list(attr_list, u32(1), u32(0), sz_ptr)) == 0 {
+        ffi.free(attr_list)
+        c_close_pseudo_console(hpc)
+        << false
+    }
+    // Note: For PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, Win32 expects the HPCON value directly as lpValue.
+    if int(c_update_proc_thread_attr(attr_list, u32(0), u64(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE), hpc, u64(8), ffi.null(), ffi.null())) == 0 {
+        c_delete_proc_thread_attr_list(attr_list)
+        ffi.free(attr_list)
+        c_close_pseudo_console(hpc)
+        << false
+    }
+
+    // STARTUPINFOEXA (112 bytes on 64-bit Windows): 104-byte STARTUPINFOA + lpAttributeList at offset 104
+    si_ex := ffi.calloc(112)
+    ffi.write_u32(si_ex, 0, u32(112))
+    ffi.write_ptr(si_ex, 104, attr_list)
+    pi := ffi.calloc(24)
+
+    rc := int(c_create_process_a(
+        ffi.null(),
+        c_cmd,
+        ffi.null(),
+        ffi.null(),
+        i32(0),
+        u32(EXTENDED_STARTUPINFO_PRESENT),
+        ffi.null(),
+        c_cwd,
+        si_ex,
+        pi
+    ))
+    c_delete_proc_thread_attr_list(attr_list)
+    ffi.free(attr_list)
+    ffi.free(si_ex)
+    if rc == 0 {
+        ffi.free(pi)
+        c_close_pseudo_console(hpc)
+        << false
+    }
+    h_proc := ffi.read_ptr(pi, 0)
+    h_thr := ffi.read_ptr(pi, 8)
+    pid := int(ffi.read_u32(pi, 16))
+    if !ffi.is_null(h_thr) { _ := c_close_handle(h_thr) }
+    ffi.free(pi)
+
+    *out_hpc = hpc
+    *out_proc = h_proc
+    *out_pid = pid
+    << true
 }
 
 pub fn native_pty_spawn(
@@ -63,9 +220,6 @@ pub fn native_pty_spawn(
     out_pid $&int,
     out_backend $&int
 ) bool {
-    _ := env_kv
-    _ := cols
-    _ := rows
     _ := pw
     _ := ph
     *out_fd = -1
@@ -109,6 +263,8 @@ pub fn native_pty_spawn(
         _ := c_set_handle_info(in_w, u32(1), u32(0))
         _ := c_set_handle_info(out_r, u32(1), u32(0))
 
+        win_apply_term_env(env_kv)
+
         $cmdline := "\"" + *prog + "\""
         for ai in 0:args.len {
             cmdline = cmdline + " \"" + args[ai] + "\""
@@ -117,38 +273,64 @@ pub fn native_pty_spawn(
         $c_cwd := ffi.null()
         if cwd.len > 0 { c_cwd = ffi.cstring(cwd) }
 
-        // STARTUPINFOA (104 bytes on x64): cb=0, dwFlags=60 (STARTF_USESTDHANDLES=0x100), hStdInput=80, hStdOutput=88, hStdError=96
-        si := ffi.calloc(104)
-        ffi.write_u32(si, 0, u32(104))
-        ffi.write_u32(si, 60, u32(0x100))
-        ffi.write_ptr(si, 80, in_r)
-        ffi.write_ptr(si, 88, out_w)
-        ffi.write_ptr(si, 96, out_w)
-        pi := ffi.calloc(24)
+        // 1) Primary path: Windows 10 (1809+) / Windows 11 Native ConPTY (CreatePseudoConsole)
+        $hpc := ffi.null()
+        $h_proc := ffi.null()
+        $pid := -1
+        $mode := 2
+        $spawned := spawn_via_conpty(c_cmd, c_cwd, in_r, out_w, cols, rows, $&hpc, $&h_proc, $&pid)
 
-        rc := int(c_create_process_a(ffi.null(), c_cmd, ffi.null(), ffi.null(), i32(1), u32(0x08000000), ffi.null(), c_cwd, si, pi))
+        // 2) Fallback path: Legacy anonymous pipe STARTUPINFOA if ConPTY is unavailable
+        if !spawned {
+            mode = 1
+            si := ffi.calloc(104)
+            ffi.write_u32(si, 0, u32(104))
+            ffi.write_u32(si, 60, u32(STARTF_USESTDHANDLES))
+            ffi.write_ptr(si, 80, in_r)
+            ffi.write_ptr(si, 88, out_w)
+            ffi.write_ptr(si, 96, out_w)
+            pi := ffi.calloc(24)
+            rc := int(c_create_process_a(
+                ffi.null(),
+                c_cmd,
+                ffi.null(),
+                ffi.null(),
+                i32(1),
+                u32(CREATE_NO_WINDOW),
+                ffi.null(),
+                c_cwd,
+                si,
+                pi
+            ))
+            ffi.free(si)
+            if rc != 0 {
+                h_proc = ffi.read_ptr(pi, 0)
+                h_thr := ffi.read_ptr(pi, 8)
+                pid = int(ffi.read_u32(pi, 16))
+                if !ffi.is_null(h_thr) { _ := c_close_handle(h_thr) }
+                spawned = true
+            }
+            ffi.free(pi)
+        }
+
         ffi.free(c_cmd)
         if !ffi.is_null(c_cwd) { ffi.free(c_cwd) }
-        ffi.free(si)
         _ := c_close_handle(in_r)
         _ := c_close_handle(out_w)
-        if rc == 0 {
+
+        if !spawned {
             _ := c_close_handle(in_w)
             _ := c_close_handle(out_r)
-            ffi.free(pi)
             << false
         }
-        h_proc := ffi.read_ptr(pi, 0)
-        h_thr := ffi.read_ptr(pi, 8)
-        pid := int(ffi.read_u32(pi, 16))
-        _ := c_close_handle(h_thr)
-        ffi.free(pi)
 
         off := slot * SLOT_BYTES
-        ffi.write_i64(base, off, 1)
+        ffi.write_i64(base, off, mode)
         ffi.write_ptr(base, off + 8, in_w)
         ffi.write_ptr(base, off + 16, out_r)
         ffi.write_ptr(base, off + 24, h_proc)
+        ffi.write_ptr(base, off + 32, hpc)
+        ffi.write_i64(base, off + 40, pid)
 
         *out_fd = slot
         *out_pid = pid
@@ -157,13 +339,18 @@ pub fn native_pty_spawn(
 }
 
 pub fn native_pty_resize(fd int, pid int, cols int, rows int, pw int, ph int) bool {
-    _ := fd
     _ := pid
-    _ := cols
-    _ := rows
     _ := pw
     _ := ph
-    << true
+    if fd < 0 || fd >= MAX_WIN_SLOTS { << false }
+    unsafe {
+        base := win_slots_base()
+        off := fd * SLOT_BYTES
+        if ffi.is_null(base) || ffi.read_i64(base, off) == 0 { << false }
+        hpc := ffi.read_ptr(base, off + 32)
+        if ffi.is_null(hpc) { << true }
+        << int(c_resize_pseudo_console(hpc, pack_conpty_coord(cols, rows))) == 0
+    }
 }
 
 pub fn native_pty_write(fd int, data &string) int {
@@ -217,14 +404,14 @@ pub fn native_pty_read(fd int, max_bytes int, out_eof $&bool) string {
 }
 
 pub fn native_pty_poll_exit(pid int, out_code $&int) bool {
-    _ := pid
     *out_code = 0
+    if pid <= 0 { << false }
     unsafe {
         base := win_slots_base()
         if ffi.is_null(base) { << false }
         for i in 0:MAX_WIN_SLOTS {
             off := i * SLOT_BYTES
-            if ffi.read_i64(base, off) != 0 {
+            if ffi.read_i64(base, off) != 0 && ffi.read_i64(base, off + 40) == pid {
                 hp := ffi.read_ptr(base, off + 24)
                 $ec := u32(0)
                 ec_ptr := (($&ec) as *raw u32) as c_ptr
@@ -232,6 +419,7 @@ pub fn native_pty_poll_exit(pid int, out_code $&int) bool {
                     *out_code = int(ec)
                     << true
                 }
+                << false
             }
         }
     }
@@ -257,11 +445,22 @@ pub fn native_pty_close(fd int, pid int) {
         in_w := ffi.read_ptr(base, off + 8)
         out_r := ffi.read_ptr(base, off + 16)
         hp := ffi.read_ptr(base, off + 24)
+        hpc := ffi.read_ptr(base, off + 32)
         ffi.write_i64(base, off, 0)
+        ffi.write_i64(base, off + 40, 0)
+
+        // ClosePseudoConsole first per Win32 ConPTY shutdown contract so child drains cleanly.
+        if !ffi.is_null(hpc) {
+            c_close_pseudo_console(hpc)
+        }
         if !ffi.is_null(in_w) { _ := c_close_handle(in_w) }
         if !ffi.is_null(out_r) { _ := c_close_handle(out_r) }
         if !ffi.is_null(hp) {
-            _ := c_terminate_process(hp, u32(0))
+            $ec := u32(0)
+            ec_ptr := (($&ec) as *raw u32) as c_ptr
+            if int(c_get_exit_code_process(hp, ec_ptr)) != 0 && int(ec) == STILL_ACTIVE {
+                _ := c_terminate_process(hp, u32(0))
+            }
             _ := c_close_handle(hp)
         }
     }
