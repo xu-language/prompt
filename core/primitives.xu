@@ -2,7 +2,7 @@
 
 #strings
 
-pub const PROMPT_VERSION = "0.1.0"
+pub const PROMPT_VERSION = "0.1.1"
 pub const PROMPT_BUNDLE_ID = "org.xulang.prompt"
 pub const PROMPT_NAME = "Prompt"
 pub const PROMPT_NAME_ZH = "令台"

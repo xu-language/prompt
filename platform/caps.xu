@@ -110,6 +110,8 @@ pub fn platform_find_asset(name string) string {
             if try_read(c1 + "", "").len > 500 { << c1 }
             up_dir := plat_path_parent(&exe_dir)
             if up_dir.len > 0 {
+                c_res := plat_join_path(&up_dir, &("Resources/assets/" + name))
+                if try_read(c_res + "", "").len > 500 { << c_res }
                 c2 := plat_join_path(&up_dir, &("assets/" + name))
                 if try_read(c2 + "", "").len > 500 { << c2 }
             }
@@ -126,11 +128,67 @@ pub fn platform_find_asset(name string) string {
     << "assets/" + name
 }
 
+fn system_font_fallback_bytes(name &string) string {
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS { << "" }
+    $cands := []string{}
+    if os_id == PLAT_MACOS {
+        if *name == "mono.ttf" {
+            cands = ["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc", "/System/Library/Fonts/Monaco.ttf"]
+        } else if *name == "font.ttf" {
+            cands = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
+        } else if *name == "cjk.ttf" {
+            cands = ["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Medium.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]
+        }
+    } else if os_id == PLAT_LINUX {
+        if *name == "mono.ttf" {
+            cands = [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf"
+            ]
+        } else if *name == "font.ttf" {
+            cands = [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
+            ]
+        } else if *name == "cjk.ttf" {
+            cands = [
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
+            ]
+        }
+    } else if os_id == PLAT_WINDOWS {
+        $win_d := os.getenv("WINDIR")
+        if win_d.len == 0 { win_d = "C:\\Windows" }
+        if *name == "mono.ttf" {
+            cands = [win_d + "\\Fonts\\CascadiaMono.ttf", win_d + "\\Fonts\\consola.ttf", win_d + "\\Fonts\\cour.ttf"]
+        } else if *name == "font.ttf" {
+            cands = [win_d + "\\Fonts\\segoeui.ttf", win_d + "\\Fonts\\arial.ttf"]
+        } else if *name == "cjk.ttf" {
+            cands = [win_d + "\\Fonts\\msyh.ttc", win_d + "\\Fonts\\simhei.ttf"]
+        }
+    }
+    for i in 0:cands.len {
+        raw := try_read(cands[i] + "", "")
+        if raw.len > 500 { << raw }
+    }
+    << ""
+}
+
 pub fn platform_read_asset_bytes(name string) string {
-    path := platform_find_asset(name)
+    path := platform_find_asset(name + "")
     if xu_target_os() == PLAT_XUOS {
         vmo_bytes := vfs_native_read_vmo(&path)
-        if vmo_bytes.len > 0 { << vmo_bytes }
+        if vmo_bytes.len > 500 { << vmo_bytes }
     }
-    << try_read(path, "")
+    raw := try_read(path, "")
+    if raw.len > 500 { << raw }
+    if name == "icons.ttf" {
+        << embedded_icons_ttf_bytes()
+    }
+    << system_font_fallback_bytes(&name)
 }

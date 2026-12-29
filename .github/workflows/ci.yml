@@ -81,6 +81,11 @@ jobs:
           name: prompt-ci-cross
           path: |
             build/dist/*.tar.gz
+            build/dist/*.dmg
+            build/dist/*.pkg
+            build/dist/*.xex
+            build/dist/prompt-*
+            build/dist/xush-*
             build/dist/SHA256SUMS.txt
           retention-days: 14
           if-no-files-found: error
@@ -187,6 +192,11 @@ jobs:
           path: |
             build/dist/*.tar.gz
             build/dist/*.zip
+            build/dist/*.dmg
+            build/dist/*.pkg
+            build/dist/*.exe
+            build/dist/prompt-*
+            build/dist/xush-*
             build/dist/SHA256SUMS.txt
           retention-days: 14
           if-no-files-found: error

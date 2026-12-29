@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package Prompt (prompt + xush), assets, macOS Prompt.app, and XUOS bundles cleanly."""
+"""Package Prompt standalone binaries, macOS .dmg/.pkg installers, Prompt.app, and portable bundles."""
 from __future__ import annotations
 
 import argparse
@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,6 +126,22 @@ def copy_assets(dest_assets: Path) -> None:
             shutil.copy2(p, dest_assets / item)
 
 
+def standalone_prompt_name(target: str) -> str:
+    if target.startswith("windows-"):
+        return f"prompt-{target}.exe"
+    if target.startswith("xuos-"):
+        return f"prompt-{target}.xex"
+    return f"prompt-{target}"
+
+
+def standalone_xush_name(target: str) -> str | None:
+    if target.startswith("xuos-"):
+        return None
+    if target.startswith("windows-"):
+        return f"xush-{target}.exe"
+    return f"xush-{target}"
+
+
 def archive_name_for_target(version: str, target: str) -> str:
     ext = "zip" if target.startswith("windows-") else "tar.gz"
     return f"prompt-{version}-{target}.{ext}"
@@ -132,6 +149,14 @@ def archive_name_for_target(version: str, target: str) -> str:
 
 def macos_app_archive_name(version: str, target: str) -> str:
     return f"prompt-{version}-{target}-app.tar.gz"
+
+
+def macos_dmg_name(version: str, target: str) -> str:
+    return f"Prompt-{version}-{target}.dmg"
+
+
+def macos_pkg_name(version: str, target: str) -> str:
+    return f"Prompt-{version}-{target}.pkg"
 
 
 def file_sha256(artifact: Path) -> str:
@@ -155,6 +180,40 @@ def write_sha256_entry(sums_file: Path, artifact: Path) -> None:
     sums_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def stage_standalone_binaries(
+    out_dir: Path,
+    target: str,
+    prompt_bin: Path,
+    xush_bin: Path | None,
+    record_sums: bool,
+) -> list[Path]:
+    sums_file = out_dir / "SHA256SUMS.txt"
+    outputs: list[Path] = []
+    dst_prompt = out_dir / standalone_prompt_name(target)
+    shutil.copy2(prompt_bin, dst_prompt)
+    if not target.startswith("windows-") and not target.startswith("xuos-"):
+        dst_prompt.chmod(0o755)
+    if target.startswith("macos-") and platform.system() == "Darwin" and shutil.which("codesign"):
+        subprocess.run(["codesign", "--force", "--sign", "-", str(dst_prompt)], check=True)
+    outputs.append(dst_prompt)
+
+    xname = standalone_xush_name(target)
+    if xush_bin is not None and xname is not None:
+        dst_xush = out_dir / xname
+        shutil.copy2(xush_bin, dst_xush)
+        if not target.startswith("windows-"):
+            dst_xush.chmod(0o755)
+        if target.startswith("macos-") and platform.system() == "Darwin" and shutil.which("codesign"):
+            subprocess.run(["codesign", "--force", "--sign", "-", str(dst_xush)], check=True)
+        outputs.append(dst_xush)
+
+    if record_sums:
+        for art in outputs:
+            write_sha256_entry(sums_file, art)
+    print(f"PASS: Staged standalone binaries: {', '.join(p.name for p in outputs)}")
+    return outputs
+
+
 def build_macos_app(
     out_dir: Path,
     target: str,
@@ -162,30 +221,30 @@ def build_macos_app(
     prompt_bin: Path,
     xush_bin: Path | None,
     make_archive: bool,
-) -> Path:
-    app_dir = out_dir / "Prompt.app"
-    if app_dir.exists():
-        shutil.rmtree(app_dir)
-    contents = app_dir / "Contents"
-    macos_dir = contents / "MacOS"
-    res_dir = contents / "Resources"
-    macos_dir.mkdir(parents=True, exist_ok=True)
-    res_dir.mkdir(parents=True, exist_ok=True)
+    keep_app_path: Path | None,
+) -> None:
+    with tempfile.TemporaryDirectory(prefix="prompt-app-stage-") as tmp:
+        app_dir = Path(tmp) / "Prompt.app"
+        contents = app_dir / "Contents"
+        macos_dir = contents / "MacOS"
+        res_dir = contents / "Resources"
+        macos_dir.mkdir(parents=True, exist_ok=True)
+        res_dir.mkdir(parents=True, exist_ok=True)
 
-    dst_prompt = macos_dir / "prompt"
-    shutil.copy2(prompt_bin, dst_prompt)
-    dst_prompt.chmod(0o755)
-    if xush_bin is not None:
-        dst_xush = macos_dir / "xush"
-        shutil.copy2(xush_bin, dst_xush)
-        dst_xush.chmod(0o755)
+        dst_prompt = macos_dir / "prompt"
+        shutil.copy2(prompt_bin, dst_prompt)
+        dst_prompt.chmod(0o755)
+        if xush_bin is not None:
+            dst_xush = macos_dir / "xush"
+            shutil.copy2(xush_bin, dst_xush)
+            dst_xush.chmod(0o755)
 
-    copy_assets(res_dir / "assets")
-    cfg_src = ROOT / "config.xun"
-    if cfg_src.is_file():
-        shutil.copy2(cfg_src, res_dir / "config.xun")
+        copy_assets(res_dir / "assets")
+        cfg_src = ROOT / "config.xun"
+        if cfg_src.is_file():
+            shutil.copy2(cfg_src, res_dir / "config.xun")
 
-    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
+        plist = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -212,18 +271,68 @@ def build_macos_app(
 </dict>
 </plist>
 """
-    (contents / "Info.plist").write_text(plist, encoding="utf-8")
-    if platform.system() == "Darwin" and shutil.which("codesign"):
-        subprocess.run(["codesign", "--force", "--sign", "-", "--deep", str(app_dir)], check=True)
-    print(f"PASS: Built macOS app bundle at {app_dir}")
-    if make_archive:
+        (contents / "Info.plist").write_text(plist, encoding="utf-8")
+        if platform.system() == "Darwin" and shutil.which("codesign"):
+            subprocess.run(["codesign", "--force", "--sign", "-", "--deep", str(app_dir)], check=True)
+        print(f"PASS: Built signed Prompt.app for {target}")
+
+        if keep_app_path is not None:
+            if keep_app_path.exists():
+                shutil.rmtree(keep_app_path)
+            keep_app_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(app_dir, keep_app_path, symlinks=True)
+            print(f"PASS: Saved local app bundle at {keep_app_path}")
+
         sums_file = out_dir / "SHA256SUMS.txt"
-        arch = out_dir / macos_app_archive_name(version, target)
-        with tarfile.open(arch, "w:gz") as tf:
-            tf.add(app_dir, arcname=app_dir.name)
-        write_sha256_entry(sums_file, arch)
-        print(f"PASS: Created app bundle archive {arch} (checksum recorded in {sums_file})")
-    return app_dir
+        if make_archive:
+            arch = out_dir / macos_app_archive_name(version, target)
+            with tarfile.open(arch, "w:gz") as tf:
+                tf.add(app_dir, arcname=app_dir.name)
+            write_sha256_entry(sums_file, arch)
+            print(f"PASS: Created app bundle archive {arch.name}")
+
+        if platform.system() == "Darwin" and shutil.which("hdiutil"):
+            dmg_stage = Path(tmp) / "dmg"
+            dmg_stage.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(app_dir, dmg_stage / "Prompt.app", symlinks=True)
+            (dmg_stage / "Applications").symlink_to("/Applications")
+            dmg_out = out_dir / macos_dmg_name(version, target)
+            if dmg_out.exists():
+                dmg_out.unlink()
+            subprocess.run(
+                [
+                    "hdiutil", "create",
+                    "-volname", "Prompt",
+                    "-srcfolder", str(dmg_stage),
+                    "-ov", "-format", "UDZO",
+                    str(dmg_out),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            if make_archive:
+                write_sha256_entry(sums_file, dmg_out)
+            print(f"PASS: Created macOS disk image {dmg_out.name}")
+
+        if platform.system() == "Darwin" and shutil.which("pkgbuild"):
+            pkg_out = out_dir / macos_pkg_name(version, target)
+            if pkg_out.exists():
+                pkg_out.unlink()
+            subprocess.run(
+                [
+                    "pkgbuild",
+                    "--component", str(app_dir),
+                    "--install-location", "/Applications",
+                    "--identifier", "org.xulang.prompt",
+                    "--version", version,
+                    str(pkg_out),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            if make_archive:
+                write_sha256_entry(sums_file, pkg_out)
+            print(f"PASS: Created macOS installer package {pkg_out.name}")
 
 
 def build_portable_dist(
@@ -233,59 +342,74 @@ def build_portable_dist(
     prompt_bin: Path,
     xush_bin: Path | None,
     make_archive: bool,
-) -> Path:
+) -> None:
     bin_name, _, xush_name, _ = TARGET_BINS[target]
-    stage = out_dir / f"prompt-{version}-{target}"
-    if stage.exists():
-        shutil.rmtree(stage)
-    stage.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="prompt-portable-stage-") as tmp:
+        stage_root = Path(tmp) if make_archive else out_dir
+        stage = stage_root / f"prompt-{version}-{target}"
+        if stage.exists():
+            shutil.rmtree(stage)
+        stage.mkdir(parents=True, exist_ok=True)
 
-    dst_prompt = stage / bin_name
-    shutil.copy2(prompt_bin, dst_prompt)
-    if not target.startswith("windows-"):
-        dst_prompt.chmod(0o755)
-    if xush_bin is not None and xush_name:
-        dst_xush = stage / xush_name
-        shutil.copy2(xush_bin, dst_xush)
-        if not target.startswith("windows-"):
-            dst_xush.chmod(0o755)
+        dst_prompt = stage / bin_name
+        shutil.copy2(prompt_bin, dst_prompt)
+        if not target.startswith("windows-") and not target.startswith("xuos-"):
+            dst_prompt.chmod(0o755)
+        if target.startswith("macos-") and platform.system() == "Darwin" and shutil.which("codesign"):
+            subprocess.run(["codesign", "--force", "--sign", "-", str(dst_prompt)], check=True)
+        if xush_bin is not None and xush_name:
+            dst_xush = stage / xush_name
+            shutil.copy2(xush_bin, dst_xush)
+            if not target.startswith("windows-"):
+                dst_xush.chmod(0o755)
+            if target.startswith("macos-") and platform.system() == "Darwin" and shutil.which("codesign"):
+                subprocess.run(["codesign", "--force", "--sign", "-", str(dst_xush)], check=True)
 
-    copy_assets(stage / "assets")
-    for doc in ("config.xun", "LICENSE", "README.md", "README.zh-CN.md", "REFERENCES.md"):
-        p = ROOT / doc
-        if p.is_file():
-            shutil.copy2(p, stage / doc)
-    if target.startswith("xuos-"):
-        shutil.copy2(ROOT / "manifest.xun", stage / "manifest.xun")
-    if target.startswith("linux-"):
-        desktop = (
-            "[Desktop Entry]\n"
-            "Type=Application\n"
-            "Name=Prompt\n"
-            "GenericName=Terminal Emulator\n"
-            "Comment=Pure-Xu GPU/Framebuffer Terminal Emulator & xush Shell\n"
-            "Exec=prompt %U\n"
-            "Terminal=false\n"
-            "Categories=System;TerminalEmulator;\n"
-        )
-        (stage / "prompt.desktop").write_text(desktop, encoding="utf-8")
+        copy_assets(stage / "assets")
+        for doc in ("config.xun", "LICENSE", "README.md", "README.zh-CN.md", "REFERENCES.md"):
+            p = ROOT / doc
+            if p.is_file():
+                shutil.copy2(p, stage / doc)
+        if target.startswith("xuos-"):
+            shutil.copy2(ROOT / "manifest.xun", stage / "manifest.xun")
+        if target.startswith("linux-"):
+            desktop = (
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Prompt\n"
+                "GenericName=Terminal Emulator\n"
+                "Comment=Pure-Xu GPU/Framebuffer Terminal Emulator & xush Shell\n"
+                "Exec=prompt %U\n"
+                "Terminal=false\n"
+                "Categories=System;TerminalEmulator;\n"
+            )
+            (stage / "prompt.desktop").write_text(desktop, encoding="utf-8")
 
-    print(f"PASS: Staged portable package at {stage}")
-    if make_archive:
-        sums_file = out_dir / "SHA256SUMS.txt"
-        if target.startswith("windows-"):
-            arch = out_dir / f"prompt-{version}-{target}.zip"
-            with zipfile.ZipFile(arch, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for p in sorted(stage.rglob("*")):
-                    if p.is_file():
-                        zf.write(p, p.relative_to(out_dir))
+        if make_archive:
+            sums_file = out_dir / "SHA256SUMS.txt"
+            if target.startswith("windows-"):
+                arch = out_dir / archive_name_for_target(version, target)
+                with zipfile.ZipFile(arch, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for p in sorted(stage.rglob("*")):
+                        if p.is_file():
+                            zf.write(p, p.relative_to(stage_root))
+            else:
+                arch = out_dir / archive_name_for_target(version, target)
+                with tarfile.open(arch, "w:gz") as tf:
+                    tf.add(stage, arcname=stage.name)
+            write_sha256_entry(sums_file, arch)
+            print(f"PASS: Created portable archive {arch.name}")
         else:
-            arch = out_dir / f"prompt-{version}-{target}.tar.gz"
-            with tarfile.open(arch, "w:gz") as tf:
-                tf.add(stage, arcname=stage.name)
-        write_sha256_entry(sums_file, arch)
-        print(f"PASS: Created archive {arch} (checksum recorded in {sums_file})")
-    return stage
+            print(f"PASS: Staged portable directory at {stage}")
+
+
+def is_release_asset_file(path: Path) -> bool:
+    name = path.name
+    if name in {"SHA256SUMS.txt", "RELEASE_NOTES.md", "validation.json"}:
+        return False
+    if name.endswith((".tar.gz", ".zip", ".dmg", ".pkg", ".exe", ".xex")):
+        return True
+    return name.startswith(("prompt-", "xush-"))
 
 
 def assemble_release(
@@ -313,33 +437,42 @@ def assemble_release(
     for p in sorted(staged_dir.rglob("*")):
         if not p.is_file() or p.is_symlink():
             continue
-        if p.name.endswith(".tar.gz") or p.suffix == ".zip":
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", p.name):
-                raise SystemExit(f"Unsafe archive name: {p.name!r}")
-            if p.stat().st_size <= 0:
-                raise SystemExit(f"Empty archive file: {p}")
-            if p.name in discovered:
-                raise SystemExit(f"Duplicate staged archive: {p.name}")
-            discovered[p.name] = p
+        if not is_release_asset_file(p):
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", p.name):
+            raise SystemExit(f"Unsafe asset name: {p.name!r}")
+        if p.stat().st_size <= 0:
+            raise SystemExit(f"Empty asset file: {p}")
+        if p.name in discovered:
+            raise SystemExit(f"Duplicate staged asset: {p.name}")
+        discovered[p.name] = p
 
-    expected_archives: list[tuple[str, str]] = []
+    direct_rows: list[tuple[str, str]] = []
+    bundle_rows: list[tuple[str, str]] = []
     for t in expected_targets:
-        expected_archives.append((TARGET_LABELS[t], archive_name_for_target(version, t)))
+        lbl = TARGET_LABELS[t]
         if t.startswith("macos-"):
-            expected_archives.append((f"{TARGET_LABELS[t]} App Bundle", macos_app_archive_name(version, t)))
+            direct_rows.append((f"{lbl} Disk Image", macos_dmg_name(version, t)))
+            direct_rows.append((f"{lbl} Installer Package", macos_pkg_name(version, t)))
+            bundle_rows.append((f"{lbl} App Bundle", macos_app_archive_name(version, t)))
+        direct_rows.append((f"{lbl} (`prompt`)", standalone_prompt_name(t)))
+        xn = standalone_xush_name(t)
+        if xn is not None:
+            direct_rows.append((f"{lbl} (`xush`)", xn))
+        bundle_rows.append((f"{lbl} Portable Bundle", archive_name_for_target(version, t)))
 
-    missing = [name for _, name in expected_archives if name not in discovered]
+    missing = [name for _, name in (direct_rows + bundle_rows) if name not in discovered]
     if missing:
-        raise SystemExit(f"Missing expected release archive(s): {', '.join(missing)}")
+        raise SystemExit(f"Missing expected release asset(s): {', '.join(missing)}")
 
-    archive_paths: list[Path] = []
+    asset_paths: list[Path] = []
     for name in sorted(discovered):
         dst = out_dir / name
         shutil.copy2(discovered[name], dst)
-        archive_paths.append(dst)
+        asset_paths.append(dst)
 
     sums_file = out_dir / "SHA256SUMS.txt"
-    sum_lines = [f"{file_sha256(p)}  {p.name}" for p in archive_paths]
+    sum_lines = [f"{file_sha256(p)}  {p.name}" for p in asset_paths]
     sums_file.write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
 
     notes_lines = [
@@ -351,7 +484,7 @@ def assemble_release(
         f"- **Website**: https://prompt.xulang.org",
         f"- **Source commit**: `{commit}`",
         "",
-        "Each hosted platform archive includes both the **`prompt`** GUI/headless terminal emulator and the standalone **`xush`** POSIX-compatible shell alongside bundled typography/icon assets (`assets/`), default `config.xun`, `LICENSE`, `README.md`, `README.zh-CN.md`, and `REFERENCES.md`.",
+        "Standalone single-file `prompt` binaries embed `XuIcons` vector glyphs directly and automatically fall back to native OS system fonts when run without an `assets/` folder.",
         "",
     ]
     if custom_notes_path is not None and custom_notes_path.is_file():
@@ -360,14 +493,23 @@ def assemble_release(
             notes_lines += ["## Highlights", "", custom, ""]
 
     notes_lines += [
-        "## Platform & Architecture Artifacts",
+        "## Ready-to-Run Installers & Standalone Executables (No Extraction Needed)",
         "",
-        "| Platform / Architecture | Archive | SHA-256 |",
+        "| Platform / Binary | File | SHA-256 |",
         "| --- | --- | --- |",
     ]
-    for label, name in expected_archives:
-        digest = file_sha256(out_dir / name)
-        notes_lines.append(f"| {label} | `{name}` | `{digest}` |")
+    for label, name in direct_rows:
+        notes_lines.append(f"| {label} | `{name}` | `{file_sha256(out_dir / name)}` |")
+
+    notes_lines += [
+        "",
+        "## Full Portable Bundles (with Bundled Fonts & Docs)",
+        "",
+        "| Platform / Bundle | Archive | SHA-256 |",
+        "| --- | --- | --- |",
+    ]
+    for label, name in bundle_rows:
+        notes_lines.append(f"| {label} | `{name}` | `{file_sha256(out_dir / name)}` |")
 
     notes_lines += [
         "",
@@ -404,7 +546,7 @@ def assemble_release(
         }
         receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    print(f"PASS: Assembled {len(archive_paths)} archive(s) and SHA256SUMS.txt in {out_dir}")
+    print(f"PASS: Assembled {len(asset_paths)} asset(s) + SHA256SUMS.txt in {out_dir}")
 
 
 def main() -> int:
@@ -413,10 +555,12 @@ def main() -> int:
     parser.add_argument("--bin", type=Path, default=None, help="Path to prebuilt prompt binary (or .xex)")
     parser.add_argument("--xush-bin", type=Path, default=None, help="Path to prebuilt xush binary (hosted targets)")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "build" / "dist", help="Output distribution directory")
-    parser.add_argument("--macos-app", action="store_true", help="Build Prompt.app macOS bundle")
-    parser.add_argument("--archive", action="store_true", help="Create .tar.gz/.zip archive and SHA256SUMS.txt")
-    parser.add_argument("--assemble", action="store_true", help="Assemble staged release archives, SHA256SUMS.txt, notes, and receipt")
-    parser.add_argument("--staged-dir", type=Path, default=None, help="Input directory containing staged release archives")
+    parser.add_argument("--macos-app", action="store_true", help="Build Prompt.app, .dmg, .pkg, and -app.tar.gz")
+    parser.add_argument("--keep-app", type=Path, default=None, help="Optional local path to preserve Prompt.app copy")
+    parser.add_argument("--standalone", action="store_true", help="Stage direct standalone prompt/xush executables")
+    parser.add_argument("--archive", action="store_true", help="Create portable archives, standalone binaries, and SHA256SUMS.txt")
+    parser.add_argument("--assemble", action="store_true", help="Assemble staged release assets, SHA256SUMS.txt, notes, and receipt")
+    parser.add_argument("--staged-dir", type=Path, default=None, help="Input directory containing staged release assets")
     parser.add_argument("--tag", default=None, help="Release tag (e.g. v0.1.0)")
     parser.add_argument("--commit", default="", help="Source commit SHA for release receipt")
     parser.add_argument("--receipt", type=Path, default=None, help="Output path for JSON validation receipt")
@@ -460,11 +604,13 @@ def main() -> int:
     assert prompt_bin is not None
     xush_bin = ensure_binary(target, args.xush_bin.resolve() if args.xush_bin else None, True)
 
+    if args.standalone or args.archive:
+        stage_standalone_binaries(out_dir, target, prompt_bin, xush_bin, args.archive)
     build_portable_dist(out_dir, target, version, prompt_bin, xush_bin, args.archive)
     if args.macos_app:
         if not target.startswith("macos-"):
             raise SystemExit("--macos-app requires a macos-* target")
-        build_macos_app(out_dir, target, version, prompt_bin, xush_bin, args.archive)
+        build_macos_app(out_dir, target, version, prompt_bin, xush_bin, args.archive, args.keep_app.resolve() if args.keep_app else None)
     return 0
 
 
